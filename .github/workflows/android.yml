@@ -1,0 +1,91 @@
+name: Android armv7 build
+on: workflow_dispatch
+
+env:
+  ABI: armeabi-v7a
+  API: 21
+  PREFIX: ${{ github.workspace }}/deps
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build git wget
+          mkdir -p $PREFIX/include $PREFIX/lib
+
+      - name: Header libs (boost, glm)
+        run: |
+          git clone --depth 1 https://github.com/g-truc/glm /tmp/glm
+          cp -r /tmp/glm/glm $PREFIX/include/
+          wget -q https://archives.boost.io/release/1.84.0/source/boost_1_84_0.tar.gz
+          tar xf boost_1_84_0.tar.gz
+          cp -r boost_1_84_0/boost $PREFIX/include/
+
+      - name: SDL2
+        run: |
+          git clone --depth 1 --branch release-2.30.x https://github.com/libsdl-org/SDL /tmp/sdl
+          cmake -S /tmp/sdl -B /tmp/sdl/b -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX -DSDL_STATIC=OFF -DSDL_SHARED=ON
+          cmake --build /tmp/sdl/b -j2
+          cmake --install /tmp/sdl/b
+
+      - name: OpenAL-soft
+        run: |
+          git clone --depth 1 --branch 1.23.1 https://github.com/kcat/openal-soft /tmp/al
+          cmake -S /tmp/al -B /tmp/al/b -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF
+          cmake --build /tmp/al/b -j2
+          cmake --install /tmp/al/b
+
+      - name: FreeType
+        run: |
+          git clone --depth 1 --branch VER-2-13-2 https://github.com/freetype/freetype /tmp/ft
+          cmake -S /tmp/ft -B /tmp/ft/b -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX \
+            -DFT_DISABLE_ZLIB=ON -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON \
+            -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
+          cmake --build /tmp/ft/b -j2
+          cmake --install /tmp/ft/b
+
+      - name: gl4es
+        run: |
+          git clone --depth 1 https://github.com/ptitSeb/gl4es /tmp/gl4es
+          cmake -S /tmp/gl4es -B /tmp/gl4es/b -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DNOX11=ON -DNOEGL=OFF -DDEFAULT_ES=2 -DSTATICLIB=OFF
+          cmake --build /tmp/gl4es/b -j2
+          find /tmp/gl4es -name "libGL.so" -exec cp {} $PREFIX/lib/ \;
+          cp -r /tmp/gl4es/include/* $PREFIX/include/
+
+      - name: Arx Libertatis
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
+            -DUSE_SDL1=OFF -DBUILD_TESTS=OFF
+          cmake --build build -j2
+
+      - name: Save output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arx-armv7
+          path: |
+            build/**/*.so
+            build/arx
+            deps/lib/*.so
