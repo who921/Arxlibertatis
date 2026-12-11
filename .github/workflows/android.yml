@@ -75,6 +75,9 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
+            -DCMAKE_POLICY_DEFAULT_CMP0167=OLD \
+            -DBOOST_ROOT=$PREFIX -DBoost_INCLUDE_DIR=$PREFIX/include \
+            -DBoost_NO_SYSTEM_PATHS=ON \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
             -DUSE_SDL1=OFF -DBUILD_TESTS=OFF
