@@ -15,8 +15,9 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git wget inkscape imagemagick
+          sudo apt-get install -y cmake ninja-build git wget inkscape imagemagick optipng icoutils
           mkdir -p $PREFIX/include $PREFIX/lib
+          which convert inkscape optipng icotool || true
 
       - name: Header libs (boost, glm)
         run: |
@@ -96,11 +97,13 @@ jobs:
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
             -DBoost_DIR=$PREFIX/lib/cmake/Boost \
+            -DInkscape_EXECUTABLE=$(which inkscape) \
+            -DOptiPNG_EXECUTABLE=$(which optipng) \
+            -DImageMagick_convert_EXECUTABLE=$(which convert) \
+            -DImageMagick_EXECUTABLE_DIR=$(dirname $(which convert)) \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
-            -DUSE_SDL1=OFF -DBUILD_TESTS=OFF \
-            -DINSTALL_DATA=OFF -DINSTALL_ICONS=OFF -DINSTALL_BLENDER_PLUGIN=OFF \
-            -DBUILD_DATA=OFF -DBUILD_ICONS=OFF
+            -DUSE_SDL1=OFF -DBUILD_TESTS=OFF
           cmake --build build -j2
 
       - name: Save output
