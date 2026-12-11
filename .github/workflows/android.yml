@@ -35,11 +35,14 @@ jobs:
           s = open(p).read()
           m = re.search(r"int SDL_GL_SetAttribute\(SDL_GLattr attr, int value\)\s*\{", s)
           assert m, "SDL_GL_SetAttribute tidak ditemukan di SDL_video.c"
+          # Renderer GLES Arx = fixed-function OpenGL ES 1.x (Common profile),
+          # jadi context dipaksa ES 1.1 (didukung hampir semua GPU Android, ringan).
           patch = ("\n    if (attr == SDL_GL_CONTEXT_PROFILE_MASK) { value = SDL_GL_CONTEXT_PROFILE_ES; }"
-                   "\n    if (attr == SDL_GL_CONTEXT_MAJOR_VERSION) { value = 2; }"
-                   "\n    if (attr == SDL_GL_CONTEXT_MINOR_VERSION) { value = 0; }")
+                   "\n    if (attr == SDL_GL_CONTEXT_MAJOR_VERSION) { value = 1; }"
+                   "\n    if (attr == SDL_GL_CONTEXT_MINOR_VERSION) { value = 1; }"
+                   "\n    if (attr == SDL_GL_CONTEXT_FLAGS) { value = 0; }")
           open(p, "w").write(s[:m.end()] + patch + s[m.end():])
-          print("SDL dipatch: profil GL dipaksa ke OpenGL ES 2.0")
+          print("SDL dipatch: profil GL dipaksa ke OpenGL ES 1.1")
           PY
           cmake -S /tmp/sdl -B /tmp/sdl/b -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
@@ -70,34 +73,38 @@ jobs:
           cmake --build /tmp/ft/b -j2
           cmake --install /tmp/ft/b
 
-      - name: gl4es
+      # gl4es + GLEW dibuang: GLEW versi Android tidak bisa mengambil fungsi GL sama sekali
+      # (tidak ada GLX/EGL loader) -> "GLEW init failed" -> "Graphics initialization failed".
+      # Penggantinya libepoxy: memuat libEGL/libGLESv1_CM Android langsung, dan Arx
+      # punya renderer OpenGL ES bawaan lewat libepoxy.
+      - name: libepoxy
         run: |
-          git clone --depth 1 https://github.com/ptitSeb/gl4es /tmp/gl4es
-          cmake -S /tmp/gl4es -B /tmp/gl4es/b -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
-            -DNOX11=ON -DNOEGL=OFF -DDEFAULT_ES=2 -DSTATICLIB=OFF
-          cmake --build /tmp/gl4es/b -j2
-          FOUND=$(find /tmp/gl4es -name "libGL*.so*" -type f | head -1)
-          if [ -z "$FOUND" ]; then echo "ERROR: libGL tidak ditemukan"; exit 1; fi
-          cp "$FOUND" $PREFIX/lib/libGL.so
-          cp -r /tmp/gl4es/include/* $PREFIX/include/
+          pip3 install --user meson
+          export PATH=$HOME/.local/bin:$PATH
+          NDKBIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          git clone --depth 1 --branch 1.5.10 https://github.com/anholt/libepoxy /tmp/epoxy
+          cat > /tmp/android-cross.txt <<EOF
+          [binaries]
+          c = '$NDKBIN/armv7a-linux-androideabi$API-clang'
+          cpp = '$NDKBIN/armv7a-linux-androideabi$API-clang++'
+          ar = '$NDKBIN/llvm-ar'
+          strip = '$NDKBIN/llvm-strip'
+          pkg-config = 'false'
 
-      - name: GLEW
-        run: |
-          wget -q https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
-          tar xf glew-2.2.0.tgz
-          cmake -S glew-2.2.0/build/cmake -B /tmp/glew -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
-            -DCMAKE_INSTALL_PREFIX=$PREFIX \
-            -DBUILD_UTILS=OFF -DBUILD_SHARED_LIBS=ON \
-            -DOpenGL_GL_PREFERENCE=LEGACY \
-            -DOPENGL_INCLUDE_DIR=$PREFIX/include \
-            -DOPENGL_gl_LIBRARY=$PREFIX/lib/libGL.so \
-            -DOPENGL_glu_LIBRARY=$PREFIX/lib/libGL.so
-          cmake --build /tmp/glew -j2
-          cmake --install /tmp/glew
+          [host_machine]
+          system = 'android'
+          cpu_family = 'arm'
+          cpu = 'armv7'
+          endian = 'little'
+          EOF
+          meson setup /tmp/epoxy/b /tmp/epoxy --cross-file /tmp/android-cross.txt \
+            --prefix=$PREFIX --libdir=lib --buildtype=release \
+            -Degl=yes -Dglx=no -Dx11=false -Dtests=false -Ddocs=false
+          ninja -C /tmp/epoxy/b
+          ninja -C /tmp/epoxy/b install
+          ls -l $PREFIX/lib/libepoxy* $PREFIX/include/epoxy
+          echo "=== lib yang dicari epoxy saat runtime ==="
+          strings $PREFIX/lib/libepoxy.so | grep -E "^lib(EGL|GLES)" || true
 
       - name: Arx Libertatis
         run: |
@@ -126,7 +133,8 @@ jobs:
           set(CMAKE_C_COMPILE_OPTIONS_PIE "-fPIC")
           set(CMAKE_CXX_COMPILE_OPTIONS_PIE "-fPIC")
           EOF
-          GLEW_LIB=$(ls $PREFIX/lib/libGLEW*.so | head -1)
+          export PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig
+          export PKG_CONFIG_SYSROOT_DIR=/
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
@@ -136,15 +144,22 @@ jobs:
             -DSDL2_DIR=$PREFIX/lib/cmake/SDL2 \
             -DSDL2_INCLUDE_DIR=$PREFIX/include/SDL2 \
             -DSDL2_LIBRARY=$PREFIX/lib/libSDL2.so \
-            -DGLEW_INCLUDE_DIR=$PREFIX/include \
-            -DGLEW_LIBRARY=$GLEW_LIB \
+            -DWITH_OPENGL=epoxy \
+            -Depoxy_INCLUDE_DIR=$PREFIX/include \
+            -Depoxy_LIBRARY=$PREFIX/lib/libepoxy.so \
+            -DEPOXY_INCLUDE_DIR=$PREFIX/include \
+            -DEPOXY_LIBRARY=$PREFIX/lib/libepoxy.so \
             -DOPENGL_INCLUDE_DIR=$PREFIX/include \
-            -DOPENGL_gl_LIBRARY=$PREFIX/lib/libGL.so \
+            -DOPENGL_gl_LIBRARY=$PREFIX/lib/libepoxy.so \
             -DICON_TYPE=none \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
             -DUSE_SDL1=OFF -DBUILD_TESTS=OFF 2>&1 | tee /tmp/configure.log \
             || { echo "=== CONFIGURE GAGAL, 40 BARIS TERAKHIR ==="; tail -n 40 /tmp/configure.log; exit 1; }
+          echo "=== RENDERER YANG DIPILIH ==="
+          grep -E "Renderer:|Windowing:" /tmp/configure.log
+          grep -q "libepoxy" /tmp/configure.log \
+            || { echo "ERROR: Arx tidak memakai libepoxy, renderer GLES tidak aktif"; exit 1; }
           cmake --build build -j2 -- -k 0 2>&1 | tee /tmp/build.log \
             || { echo "=== COMPILE GAGAL, RINGKASAN ERROR ==="; grep -E "error:|FAILED:|undefined reference" /tmp/build.log | cut -c1-300 | head -40; exit 1; }
 
@@ -186,13 +201,18 @@ jobs:
           L=apk/lib/armeabi-v7a
           mkdir -p $L apk/java/org/libsdl/app apk/java/org/arxlibertatis apk/classes apk/dex
           cp build/libmain.so build/libArxIO.so $L/
-          cp $PREFIX/lib/libSDL2.so $PREFIX/lib/libopenal.so $PREFIX/lib/libGLEW.so $L/
-          cp $PREFIX/lib/libGL.so $L/libgl4es.so
-          patchelf --set-soname libgl4es.so $L/libgl4es.so
-          for f in libmain.so libGLEW.so libArxIO.so; do
-            patchelf --replace-needed libGL.so.1 libgl4es.so $L/$f || true
-            patchelf --replace-needed libGL.so libgl4es.so $L/$f || true
+          cp $PREFIX/lib/libSDL2.so $PREFIX/lib/libopenal.so $L/
+          # Android hanya bisa load lib bernama persis libX.so (tanpa .so.0)
+          cp -L $PREFIX/lib/libepoxy.so $L/libepoxy.so
+          patchelf --set-soname libepoxy.so $L/libepoxy.so
+          for f in libmain.so libArxIO.so; do
+            patchelf --replace-needed libepoxy.so.0 libepoxy.so $L/$f || true
           done
+          if readelf -d $L/libmain.so | grep -q -E "GLEW|libGL\.so"; then
+            echo "ERROR: libmain.so masih butuh GLEW/libGL"; exit 1
+          fi
+          readelf -d $L/libmain.so | grep -q "libepoxy.so" \
+            || { echo "ERROR: libmain.so tidak link ke libepoxy"; exit 1; }
           $NDKBIN/llvm-strip --strip-unneeded $L/*.so
           echo "=== NEEDED tiap library ==="
           for f in $L/*.so; do echo "-- $f"; readelf -d $f | grep -E "NEEDED|SONAME" | sed 's/.*Library //'; done
@@ -205,6 +225,7 @@ jobs:
           package org.arxlibertatis;
 
           import android.Manifest;
+          import android.content.pm.ActivityInfo;
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
@@ -214,7 +235,15 @@ jobs:
           public class ArxActivity extends SDLActivity {
               @Override
               protected String[] getLibraries() {
-                  return new String[] { "openal", "gl4es", "GLEW", "ArxIO", "SDL2", "main" };
+                  return new String[] { "openal", "epoxy", "ArxIO", "SDL2", "main" };
+              }
+
+              // SDL mengatur orientasi sendiri dari ukuran window dan mengabaikan
+              // manifest. Dipaksa landscape apa pun yang diminta game.
+              @Override
+              public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+                  super.setOrientationBis(w, h, false, "LandscapeLeft LandscapeRight");
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
               }
 
               @Override
@@ -241,6 +270,7 @@ jobs:
                           Manifest.permission.WRITE_EXTERNAL_STORAGE }, 1);
                   }
                   super.onCreate(savedInstanceState);
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
               }
           }
           EOF
@@ -252,7 +282,7 @@ jobs:
               android:versionCode="1"
               android:versionName="0.1">
               <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
-              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <uses-feature android:glEsVersion="0x00010001" android:required="true" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
               <application
@@ -306,5 +336,5 @@ jobs:
           path: |
             build/**/*.so
             build/arx
-            deps/lib/*.so
+            deps/lib/*.so*
             
