@@ -15,9 +15,8 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git wget inkscape imagemagick optipng icoutils
+          sudo apt-get install -y cmake ninja-build git wget pkg-config inkscape imagemagick optipng icoutils
           mkdir -p $PREFIX/include $PREFIX/lib
-          which convert inkscape optipng icotool || true
 
       - name: Header libs (boost, glm)
         run: |
@@ -70,6 +69,23 @@ jobs:
           find /tmp/gl4es -name "libGL.so" -exec cp {} $PREFIX/lib/ \;
           cp -r /tmp/gl4es/include/* $PREFIX/include/
 
+      - name: GLEW
+        run: |
+          wget -q https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
+          tar xf glew-2.2.0.tgz
+          cmake -S glew-2.2.0/build/cmake -B /tmp/glew -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX \
+            -DBUILD_UTILS=OFF -DBUILD_SHARED_LIBS=ON \
+            -DOpenGL_GL_PREFERENCE=LEGACY \
+            -DOPENGL_INCLUDE_DIR=$PREFIX/include \
+            -DOPENGL_gl_LIBRARY=$PREFIX/lib/libGL.so \
+            -DOPENGL_glu_LIBRARY=$PREFIX/lib/libGL.so
+          cmake --build /tmp/glew -j2
+          cmake --install /tmp/glew
+          ls -l $PREFIX/lib
+
       - name: Arx Libertatis
         run: |
           mkdir -p $PREFIX/lib/cmake/Boost
@@ -92,11 +108,19 @@ jobs:
           set(PACKAGE_VERSION_COMPATIBLE TRUE)
           set(PACKAGE_VERSION_EXACT FALSE)
           EOF
+          GLEW_LIB=$(ls $PREFIX/lib/libGLEW*.so | head -1)
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
             -DBoost_DIR=$PREFIX/lib/cmake/Boost \
+            -DSDL2_DIR=$PREFIX/lib/cmake/SDL2 \
+            -DSDL2_INCLUDE_DIR=$PREFIX/include/SDL2 \
+            -DSDL2_LIBRARY=$PREFIX/lib/libSDL2.so \
+            -DGLEW_INCLUDE_DIR=$PREFIX/include \
+            -DGLEW_LIBRARY=$GLEW_LIB \
+            -DOPENGL_INCLUDE_DIR=$PREFIX/include \
+            -DOPENGL_gl_LIBRARY=$PREFIX/lib/libGL.so \
             -DInkscape_EXECUTABLE=$(which inkscape) \
             -DOptiPNG_EXECUTABLE=$(which optipng) \
             -DImageMagick_convert_EXECUTABLE=$(which convert) \
