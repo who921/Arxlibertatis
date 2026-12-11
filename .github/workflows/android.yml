@@ -29,6 +29,18 @@ jobs:
       - name: SDL2
         run: |
           git clone --depth 1 --branch release-2.30.x https://github.com/libsdl-org/SDL /tmp/sdl
+          python3 - <<'PY'
+          import re
+          p = "/tmp/sdl/src/video/SDL_video.c"
+          s = open(p).read()
+          m = re.search(r"int SDL_GL_SetAttribute\(SDL_GLattr attr, int value\)\s*\{", s)
+          assert m, "SDL_GL_SetAttribute tidak ditemukan di SDL_video.c"
+          patch = ("\n    if (attr == SDL_GL_CONTEXT_PROFILE_MASK) { value = SDL_GL_CONTEXT_PROFILE_ES; }"
+                   "\n    if (attr == SDL_GL_CONTEXT_MAJOR_VERSION) { value = 2; }"
+                   "\n    if (attr == SDL_GL_CONTEXT_MINOR_VERSION) { value = 0; }")
+          open(p, "w").write(s[:m.end()] + patch + s[m.end():])
+          print("SDL dipatch: profil GL dipaksa ke OpenGL ES 2.0")
+          PY
           cmake -S /tmp/sdl -B /tmp/sdl/b -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
