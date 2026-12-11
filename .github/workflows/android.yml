@@ -15,7 +15,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git wget pkg-config
+          sudo apt-get install -y cmake ninja-build git wget pkg-config patchelf zip
           mkdir -p $PREFIX/include $PREFIX/lib
 
       - name: Header libs (boost, glm)
@@ -110,10 +110,15 @@ jobs:
           set(PACKAGE_VERSION_COMPATIBLE TRUE)
           set(PACKAGE_VERSION_EXACT FALSE)
           EOF
+          cat > /tmp/fixpie.cmake <<'EOF'
+          set(CMAKE_C_COMPILE_OPTIONS_PIE "-fPIC")
+          set(CMAKE_CXX_COMPILE_OPTIONS_PIE "-fPIC")
+          EOF
           GLEW_LIB=$(ls $PREFIX/lib/libGLEW*.so | head -1)
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+            -DCMAKE_PROJECT_INCLUDE=/tmp/fixpie.cmake \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
             -DBoost_DIR=$PREFIX/lib/cmake/Boost \
             -DSDL2_DIR=$PREFIX/lib/cmake/SDL2 \
@@ -131,6 +136,156 @@ jobs:
           cmake --build build -j2 -- -k 0 2>&1 | tee /tmp/build.log \
             || { echo "=== COMPILE GAGAL, RINGKASAN ERROR ==="; grep -E "error:|FAILED:|undefined reference" /tmp/build.log | cut -c1-300 | head -40; exit 1; }
 
+      - name: Relink arx sebagai libmain.so
+        run: |
+          set -e
+          NDKBIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          cd build
+          echo "=== flag PIE/PIC di compile arx ==="
+          ninja -t commands arx | grep -o -E " -fP(IE|IC) " | sort | uniq -c || true
+          ninja -t commands arx | grep -E " -o arx( |$)" | tail -n 1 > /tmp/link.txt
+          echo "=== PERINTAH LINK ASLI ==="
+          cut -c1-1500 /tmp/link.txt
+          cat > /tmp/stub.c <<'EOF'
+          extern int main(int, char **);
+          __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) { return main(argc, argv); }
+          EOF
+          $NDKBIN/armv7a-linux-androideabi$API-clang -fPIC -c /tmp/stub.c -o /tmp/stub.o
+          sed -e 's/ -pie / /g' \
+              -e 's/ -o arx / -shared -Wl,-soname,libmain.so -o libmain.so /' \
+              -e 's# && :$# /tmp/stub.o \&\& :#' /tmp/link.txt > /tmp/relink.sh
+          echo "=== PERINTAH LINK BARU ==="
+          cut -c1-1500 /tmp/relink.sh
+          bash /tmp/relink.sh 2>&1 | tee /tmp/relink.log \
+            || { echo "=== RELINK GAGAL ==="; tail -n 30 /tmp/relink.log; exit 1; }
+          ls -l libmain.so
+          readelf -sW --dyn-syms libmain.so | grep -E " SDL_main$"
+          readelf -d libmain.so | grep -E "NEEDED|SONAME"
+
+      - name: Bungkus jadi APK
+        run: |
+          set -e
+          NDKBIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          PJ=$(ls -d $ANDROID_HOME/platforms/android-* | sort -V | tail -1)/android.jar
+          echo "build-tools: $BT"
+          echo "android.jar: $PJ"
+
+          L=apk/lib/armeabi-v7a
+          mkdir -p $L apk/java/org/libsdl/app apk/java/org/arxlibertatis apk/classes apk/dex
+          cp build/libmain.so build/libArxIO.so $L/
+          cp $PREFIX/lib/libSDL2.so $PREFIX/lib/libopenal.so $PREFIX/lib/libGLEW.so $L/
+          cp $PREFIX/lib/libGL.so $L/libgl4es.so
+          patchelf --set-soname libgl4es.so $L/libgl4es.so
+          for f in libmain.so libGLEW.so libArxIO.so; do
+            patchelf --replace-needed libGL.so.1 libgl4es.so $L/$f || true
+            patchelf --replace-needed libGL.so libgl4es.so $L/$f || true
+          done
+          $NDKBIN/llvm-strip --strip-unneeded $L/*.so
+          echo "=== NEEDED tiap library ==="
+          for f in $L/*.so; do echo "-- $f"; readelf -d $f | grep -E "NEEDED|SONAME" | sed 's/.*Library //'; done
+          ls -l $L
+
+          cp /tmp/sdl/android-project/app/src/main/java/org/libsdl/app/*.java apk/java/org/libsdl/app/
+          sed -i 's/HIDDeviceManager.acquire(this)/null/' apk/java/org/libsdl/app/SDLActivity.java
+
+          cat > apk/java/org/arxlibertatis/ArxActivity.java <<'EOF'
+          package org.arxlibertatis;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import java.io.File;
+          import org.libsdl.app.SDLActivity;
+
+          public class ArxActivity extends SDLActivity {
+              @Override
+              protected String[] getLibraries() {
+                  return new String[] { "openal", "gl4es", "GLEW", "ArxIO", "SDL2", "main" };
+              }
+
+              @Override
+              protected String[] getArguments() {
+                  return new String[] {
+                      "--data-dir=/sdcard/ArxFatalis",
+                      "--user-dir=/sdcard/ArxFatalis/user",
+                      "--config-dir=/sdcard/ArxFatalis/config"
+                  };
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  try {
+                      new File("/sdcard/ArxFatalis").mkdirs();
+                      Runtime.getRuntime().exec(new String[] {
+                          "logcat", "-v", "time", "-f", "/sdcard/ArxFatalis/arx_logcat.txt" });
+                  } catch (Exception e) { }
+                  if (Build.VERSION.SDK_INT >= 23
+                          && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                              != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[] {
+                          Manifest.permission.READ_EXTERNAL_STORAGE,
+                          Manifest.permission.WRITE_EXTERNAL_STORAGE }, 1);
+                  }
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          EOF
+
+          cat > apk/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="org.arxlibertatis"
+              android:versionCode="1"
+              android:versionName="0.1">
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <application
+                  android:label="Arx Fatalis"
+                  android:allowBackup="false"
+                  android:largeHeap="true"
+                  android:requestLegacyExternalStorage="true">
+                  <activity
+                      android:name="org.arxlibertatis.ArxActivity"
+                      android:label="Arx Fatalis"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="sensorLandscape"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+                      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|navigation|density|layoutDirection">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          javac -encoding UTF-8 --release 8 -cp "$PJ" -d apk/classes \
+            $(find apk/java -name '*.java') 2>&1 | grep -v -E "^Note:|warning" || true
+          test -f apk/classes/org/arxlibertatis/ArxActivity.class
+          $BT/d8 --min-api 24 --lib "$PJ" --output apk/dex $(find apk/classes -name '*.class')
+
+          $BT/aapt2 link -o apk/base.apk -I "$PJ" --manifest apk/AndroidManifest.xml \
+            --min-sdk-version 24 --target-sdk-version 28
+          cp apk/dex/classes.dex apk/classes.dex
+          (cd apk && zip -q base.apk classes.dex && zip -q -0 -r base.apk lib)
+          $BT/zipalign -p -f 4 apk/base.apk apk/aligned.apk
+          keytool -genkeypair -keystore apk/debug.keystore -storepass android -keypass android \
+            -alias arx -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Arx Debug"
+          $BT/apksigner sign --ks apk/debug.keystore --ks-pass pass:android --key-pass pass:android \
+            --out arx-android.apk apk/aligned.apk
+          ls -l arx-android.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: arx-android-apk
+          path: arx-android.apk
+
       - name: Save output
         if: always()
         uses: actions/upload-artifact@v4
@@ -140,3 +295,4 @@ jobs:
             build/**/*.so
             build/arx
             deps/lib/*.so
+            
