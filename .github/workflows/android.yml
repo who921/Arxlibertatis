@@ -284,6 +284,17 @@ jobs:
               }
 
               @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+                  if (code == 1 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                      android.widget.Toast.makeText(this, "Izin OK. Buka game lagi.",
+                          android.widget.Toast.LENGTH_LONG).show();
+                      finishAffinity();
+                      System.exit(0);
+                  }
+                  super.onRequestPermissionsResult(code, perms, res);
+              }
+
+              @Override
               protected void onCreate(Bundle savedInstanceState) {
                   try {
                       new File("/sdcard/ArxFatalis").mkdirs();
@@ -344,8 +355,12 @@ jobs:
           cp apk/dex/classes.dex apk/classes.dex
           (cd apk && zip -q base.apk classes.dex && zip -q -0 -r base.apk lib)
           $BT/zipalign -p -f 4 apk/base.apk apk/aligned.apk
-          keytool -genkeypair -keystore apk/debug.keystore -storepass android -keypass android \
-            -alias arx -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Arx Debug"
+          if [ -f android-debug.keystore ]; then
+            cp android-debug.keystore apk/debug.keystore
+          else
+            keytool -genkeypair -keystore apk/debug.keystore -storepass android -keypass android \
+              -alias arx -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Arx Debug"
+          fi
           $BT/apksigner sign --ks apk/debug.keystore --ks-pass pass:android --key-pass pass:android \
             --out arx-android.apk apk/aligned.apk
           ls -l arx-android.apk
@@ -365,5 +380,6 @@ jobs:
             build/**/*.so
             build/arx
             deps/lib/*.so*
+
 
             
