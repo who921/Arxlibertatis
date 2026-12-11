@@ -71,13 +71,31 @@ jobs:
 
       - name: Arx Libertatis
         run: |
+          mkdir -p $PREFIX/lib/cmake/Boost
+          cat > $PREFIX/lib/cmake/Boost/BoostConfig.cmake <<'EOF'
+          set(Boost_FOUND TRUE)
+          set(Boost_VERSION_STRING "1.84.0")
+          set(Boost_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../include")
+          set(Boost_INCLUDE_DIRS "${Boost_INCLUDE_DIR}")
+          if(NOT TARGET Boost::boost)
+            add_library(Boost::boost INTERFACE IMPORTED)
+            set_target_properties(Boost::boost PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIR}")
+          endif()
+          if(NOT TARGET Boost::headers)
+            add_library(Boost::headers INTERFACE IMPORTED)
+            set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${Boost_INCLUDE_DIR}")
+          endif()
+          EOF
+          cat > $PREFIX/lib/cmake/Boost/BoostConfigVersion.cmake <<'EOF'
+          set(PACKAGE_VERSION "1.84.0")
+          set(PACKAGE_VERSION_COMPATIBLE TRUE)
+          set(PACKAGE_VERSION_EXACT FALSE)
+          EOF
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
-            -DCMAKE_POLICY_DEFAULT_CMP0167=OLD \
-            -DBOOST_ROOT=$PREFIX -DBoost_INCLUDE_DIR=$PREFIX/include \
-            -DBoost_NO_SYSTEM_PATHS=ON \
+            -DBoost_DIR=$PREFIX/lib/cmake/Boost \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
             -DUSE_SDL1=OFF -DBUILD_TESTS=OFF
