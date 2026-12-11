@@ -66,8 +66,17 @@ jobs:
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DNOX11=ON -DNOEGL=OFF -DDEFAULT_ES=2 -DSTATICLIB=OFF
           cmake --build /tmp/gl4es/b -j2
-          find /tmp/gl4es -name "libGL.so" -exec cp {} $PREFIX/lib/ \;
+          echo "=== hasil pencarian libGL ==="
+          find /tmp/gl4es -name "libGL*" -type f
+          FOUND=$(find /tmp/gl4es -name "libGL*.so*" -type f | head -1)
+          if [ -z "$FOUND" ]; then
+            echo "ERROR: libGL dari gl4es tidak ditemukan"
+            find /tmp/gl4es -name "*.so*" -type f
+            exit 1
+          fi
+          cp "$FOUND" $PREFIX/lib/libGL.so
           cp -r /tmp/gl4es/include/* $PREFIX/include/
+          ls -l $PREFIX/lib
 
       - name: GLEW
         run: |
