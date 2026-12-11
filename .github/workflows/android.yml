@@ -15,7 +15,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git wget
+          sudo apt-get install -y cmake ninja-build git wget inkscape imagemagick
           mkdir -p $PREFIX/include $PREFIX/lib
 
       - name: Header libs (boost, glm)
@@ -98,7 +98,9 @@ jobs:
             -DBoost_DIR=$PREFIX/lib/cmake/Boost \
             -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DBUILD_TOOLS=OFF -DBUILD_CRASHREPORTER=OFF -DBUILD_IO_LIBRARY=OFF \
-            -DUSE_SDL1=OFF -DBUILD_TESTS=OFF
+            -DUSE_SDL1=OFF -DBUILD_TESTS=OFF \
+            -DINSTALL_DATA=OFF -DINSTALL_ICONS=OFF -DINSTALL_BLENDER_PLUGIN=OFF \
+            -DBUILD_DATA=OFF -DBUILD_ICONS=OFF
           cmake --build build -j2
 
       - name: Save output
