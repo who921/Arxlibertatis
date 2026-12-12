@@ -169,6 +169,30 @@ jobs:
           PY
           grep -n -B2 -A16 "A8 -> L8A8" src/graphics/opengl/GLTexture.cpp
 
+      # FIX tidak fullscreen + gambar/font ikut ketarik: Arx sengaja mengabaikan SEMUA event
+      # perubahan ukuran saat fullscreen (SDL2Window.cpp). Di Android ukuran surface berubah
+      # sesudah startup (1545x665 -> ukuran layar penuh), jadi Arx terkunci di ukuran awal
+      # (log: "Using fullscreen desktop mode 1545x665") dan viewport tidak cocok dengan layar.
+      - name: Patch SDL2Window.cpp (ikut ukuran surface Android saat fullscreen)
+        run: |
+          python3 - <<'PY'
+          p = "src/window/SDL2Window.cpp"
+          s = open(p).read()
+          if "ARX_ANDROID_RESIZE" in s:
+              print("SDL2Window.cpp sudah dipatch, dilewati")
+          else:
+              old = "\t\t\t\t\t\tif(newSize != m_mode.resolution && !m_fullscreen) {\n"
+              assert s.count(old) == 1, "pola SIZE_CHANGED tidak cocok persis 1x"
+              new = ("\t\t\t\t\t\t#if defined(__ANDROID__) // ARX_ANDROID_RESIZE\n"
+                     "\t\t\t\t\t\tif(newSize != m_mode.resolution) {\n"
+                     "\t\t\t\t\t\t#else\n"
+                     + old +
+                     "\t\t\t\t\t\t#endif\n")
+              open(p, "w").write(s.replace(old, new))
+              print("SDL2Window.cpp dipatch")
+          PY
+          grep -n -B3 -A12 "ARX_ANDROID_RESIZE" src/window/SDL2Window.cpp
+
       - name: Arx Libertatis
         run: |
           set -o pipefail
@@ -374,43 +398,11 @@ jobs:
                   } catch (Exception e) { }
                   // Pakai seluruh layar termasuk area notch/poni, supaya ukuran surface = ukuran layar
                   // (sebelumnya 1545x720 vs 1600x720 -> gambar geser).
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                      | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
                   if (Build.VERSION.SDK_INT >= 28) {
                       WindowManager.LayoutParams lp = getWindow().getAttributes();
                       lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                       getWindow().setAttributes(lp);
-                  }
-                  super.onCreate(savedInstanceState);
-                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                  addContentView(new TouchOverlay(this),
-                      new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-              }
-          }
-          EOF
-          cat > apk/java/org/arxlibertatis/TouchOverlay.java <<'EOF'
-          package org.arxlibertatis;
-
-          import android.content.Context;
-          import android.graphics.Canvas;
-          import android.graphics.Paint;
-          import android.view.KeyEvent;
-          import android.view.MotionEvent;
-          import android.view.View;
-          import org.libsdl.app.SDLActivity;
-
-          // Kontrol sentuh ala game mobile: joystick kiri, geser layar kanan = lihat,
-          // tombol aksi di kanan. Mode MENU: sentuhan diteruskan ke game (jadi mouse).
-          public class TouchOverlay extends View {
-
-              private static final int MOUSE_LEFT = -1;
-              private static final int TOGGLE = -2;
-
-              private static final class Btn {
-                  final String label;
-                  final float fx, fy, fr;
-                  final int key;
-                  float cx, cy, r;
-                  int pointer = -1;
-                  Btn(String label, float fx, float fy, float fr, int key) {
-                      this.label = label; this.fx = fx; this.fy = fy; this.fr = fr; this.key = key;
-                  }
-       
+              
