@@ -134,6 +134,41 @@ jobs:
           PY
           grep -n -B2 -A8 "unsigned int fpscr" src/platform/Thread.cpp
 
+      # FIX font rusak (kotak hitam): glyph font = texture GL_ALPHA (A8). Banyak driver GLES1
+      # (emulasi di atas GLES2, umum di PowerVR/Mali Mediatek) salah menangani GL_ALPHA + GL_COMBINE.
+      # Solusi: ubah A8 jadi L8A8 (luminance=255, alpha=glyph) khusus GLES.
+      - name: Patch GLTexture.cpp (font A8 -> L8A8 buat GLES1)
+        run: |
+          python3 - <<'PY'
+          p = "src/graphics/opengl/GLTexture.cpp"
+          s = open(p).read()
+          if "A8 -> L8A8" in s:
+              print("GLTexture.cpp sudah dipatch, dilewati")
+          else:
+              anchor = "\tGLint internalUnsized, internalSized;"
+              assert s.count(anchor) == 1, "anchor GLTexture.cpp tidak cocok persis 1x"
+              patch = (
+                  "\t// A8 -> L8A8 (workaround driver GLES1 yang salah menangani GL_ALPHA)\n"
+                  "\tif(!renderer->hasIntensityTextures() && getFormat() == Image::Format_A8\n"
+                  "\t   && getStoredSize() == getSize()) {\n"
+                  "\t\tImage convertedA;\n"
+                  "\t\tconvertedA.create(size_t(getStoredSize().x), size_t(getStoredSize().y), Image::Format_L8A8);\n"
+                  "\t\tunsigned char * inA = m_image.getData();\n"
+                  "\t\tunsigned char * endA = inA + size_t(getStoredSize().x) * size_t(getStoredSize().y);\n"
+                  "\t\tunsigned char * outA = convertedA.getData();\n"
+                  "\t\tfor(; inA != endA; inA++) {\n"
+                  "\t\t\t*outA++ = 255;\n"
+                  "\t\t\t*outA++ = *inA;\n"
+                  "\t\t}\n"
+                  "\t\tm_image = convertedA;\n"
+                  "\t\tm_format = Image::Format_L8A8;\n"
+                  "\t}\n\t\n"
+              )
+              open(p, "w").write(s.replace(anchor, patch + anchor))
+              print("GLTexture.cpp dipatch: A8 -> L8A8")
+          PY
+          grep -n -B2 -A16 "A8 -> L8A8" src/graphics/opengl/GLTexture.cpp
+
       - name: Arx Libertatis
         run: |
           set -o pipefail
@@ -268,17 +303,19 @@ jobs:
           package org.arxlibertatis;
 
           import android.content.pm.ActivityInfo;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
           import java.io.File;
           import java.io.FileOutputStream;
           import org.libsdl.app.SDLActivity;
 
           public class ArxActivity extends SDLActivity {
 
-              // Folder = /storage/emulated/0/Android/data/org.arxlibertatis
-              // Folder milik app sendiri: tidak butuh izin storage sama sekali.
+              // Folder = /storage/emulated/0/Android/data/org.arxlibertatis (tanpa izin storage)
               private File baseDir() {
-                  File f = getExternalFilesDir(null);          // .../org.arxlibertatis/files
+                  File f = getExternalFilesDir(null);
                   File base = (f != null) ? f.getParentFile() : getFilesDir();
                   if (base == null) { base = getFilesDir(); }
                   return base;
@@ -305,7 +342,6 @@ jobs:
                   };
               }
 
-              // cfg.ini aman buat HP low-end (PowerVR/Mali/Adreno lawas). Hanya dibuat kalau belum ada.
               private void writeDefaultConfig(File base) {
                   try {
                       File cfgDir = new File(base, "config");
@@ -332,80 +368,49 @@ jobs:
                   new File(base, "user").mkdirs();
                   writeDefaultConfig(base);
                   try {
-                      Runtime.getRuntime().exec(new String[] {
-                          "logcat", "-c" });
+                      Runtime.getRuntime().exec(new String[] { "logcat", "-c" });
                       Runtime.getRuntime().exec(new String[] {
                           "logcat", "-v", "time", "-f", new File(base, "arx_logcat.txt").getAbsolutePath() });
                   } catch (Exception e) { }
+                  // Pakai seluruh layar termasuk area notch/poni, supaya ukuran surface = ukuran layar
+                  // (sebelumnya 1545x720 vs 1600x720 -> gambar geser).
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      WindowManager.LayoutParams lp = getWindow().getAttributes();
+                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      getWindow().setAttributes(lp);
+                  }
                   super.onCreate(savedInstanceState);
                   setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                  addContentView(new TouchOverlay(this),
+                      new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
               }
           }
           EOF
+          cat > apk/java/org/arxlibertatis/TouchOverlay.java <<'EOF'
+          package org.arxlibertatis;
 
-          cat > apk/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-              package="org.arxlibertatis"
-              android:versionCode="1"
-              android:versionName="0.1">
-              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
-              <uses-feature android:glEsVersion="0x00010001" android:required="true" />
-              <application
-                  android:label="Arx Fatalis"
-                  android:allowBackup="false"
-                  android:largeHeap="true"
-                  android:requestLegacyExternalStorage="false">
-                  <activity
-                      android:name="org.arxlibertatis.ArxActivity"
-                      android:label="Arx Fatalis"
-                      android:launchMode="singleTask"
-                      android:screenOrientation="sensorLandscape"
-                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-                      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|navigation|density|layoutDirection">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.view.KeyEvent;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import org.libsdl.app.SDLActivity;
 
-          javac -encoding UTF-8 --release 8 -cp "$PJ" -d apk/classes \
-            $(find apk/java -name '*.java') 2>&1 | grep -v -E "^Note:|warning" || true
-          test -f apk/classes/org/arxlibertatis/ArxActivity.class
-          $BT/d8 --min-api 24 --lib "$PJ" --output apk/dex $(find apk/classes -name '*.class')
+          // Kontrol sentuh ala game mobile: joystick kiri, geser layar kanan = lihat,
+          // tombol aksi di kanan. Mode MENU: sentuhan diteruskan ke game (jadi mouse).
+          public class TouchOverlay extends View {
 
-          $BT/aapt2 link -o apk/base.apk -I "$PJ" --manifest apk/AndroidManifest.xml \
-            --min-sdk-version 24 --target-sdk-version 28
-          cp apk/dex/classes.dex apk/classes.dex
-          (cd apk && zip -q base.apk classes.dex && zip -q -0 -r base.apk lib)
-          $BT/zipalign -p -f 4 apk/base.apk apk/aligned.apk
-          if [ -f android-debug.keystore ]; then
-            cp android-debug.keystore apk/debug.keystore
-          else
-            keytool -genkeypair -keystore apk/debug.keystore -storepass android -keypass android \
-              -alias arx -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Arx Debug"
-          fi
-          $BT/apksigner sign --ks apk/debug.keystore --ks-pass pass:android --key-pass pass:android \
-            --out arx-android.apk apk/aligned.apk
-          ls -l arx-android.apk
+              private static final int MOUSE_LEFT = -1;
+              private static final int TOGGLE = -2;
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: arx-android-apk
-          path: arx-android.apk
-
-      - name: Save output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: arx-armv7
-          path: |
-            build/**/*.so
-            build/arx
-            deps/lib/*.so*
-
-            
+              private static final class Btn {
+                  final String label;
+                  final float fx, fy, fr;
+                  final int key;
+                  float cx, cy, r;
+                  int pointer = -1;
+                  Btn(String label, float fx, float fy, float fr, int key) {
+                      this.label = label; this.fx = fx; this.fy = fy; this.fr = fr; this.key = key;
+                  }
+       
