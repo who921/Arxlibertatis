@@ -32,7 +32,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private static final int MOUSE_LEFT = -1;
     private static final int TOGGLE = -2;
 
-    private static final int ICON_NONE = 0, ICON_SWORD = 1, ICON_UP = 2, ICON_DOWN = 3;
+    private static final int ICON_NONE = 0, ICON_SWORD = 1, ICON_UP = 2, ICON_DOWN = 3, ICON_LEFT = 4, ICON_RIGHT = 5;
 
     private static final class Btn {
         final String label;
@@ -44,12 +44,14 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         int pointer = -1;
         boolean always = false;     // tetap aktif di mode kursor
         boolean flip = false;       // setelah ditekan, ganti mode GAME <-> kursor
+        boolean cursorOnly = false; // hanya aktif/tampil di mode kursor (D-pad kamera saat inventory terbuka)
         float anim = 0f;            // 0 = lepas, 1 = ditekan (untuk animasi)
         Btn(String label, boolean corner, float ax, float ay, float fr, int key, int icon) {
             this.label = label; this.corner = corner; this.ax = ax; this.ay = ay;
             this.fr = fr; this.key = key; this.icon = icon;
         }
         Btn top(boolean flip) { this.always = true; this.flip = flip; return this; }
+        Btn pad() { this.cursorOnly = true; return this; }
         boolean hit(float x, float y) {
             float dx = x - cx, dy = y - cy, rr = r * 1.30f;   // area sentuh lebih besar dari gambar
             return dx * dx + dy * dy <= rr * rr;
@@ -71,6 +73,11 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         new Btn("HP",   false, 0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H,      ICON_NONE).top(false),
         new Btn("MP",   false, 0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G,      ICON_NONE).top(false),
         new Btn("ESC",  false, 0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE, ICON_NONE).top(true),
+        // D-pad kamera (hanya mode kursor/inventory): putar kiri-kanan, lihat atas-bawah
+        new Btn("<",    false, 0.035f, 0.55f, 0.055f, KeyEvent.KEYCODE_DPAD_LEFT,  ICON_LEFT).pad(),
+        new Btn(">",    false, 0.115f, 0.55f, 0.055f, KeyEvent.KEYCODE_DPAD_RIGHT, ICON_RIGHT).pad(),
+        new Btn("^",    false, 0.075f, 0.40f, 0.055f, KeyEvent.KEYCODE_PAGE_UP,    ICON_UP).pad(),
+        new Btn("v",    false, 0.075f, 0.70f, 0.055f, KeyEvent.KEYCODE_PAGE_DOWN,  ICON_DOWN).pad(),
     };
 
     private final int[] joyKeys = {
@@ -286,12 +293,13 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
             gameMode = !gameMode;
             toggle.pointer = id;
             buzz();
-            if (!gameMode) { releaseAll(); centerCursor(); }
+            releaseAll();
+            if (!gameMode) { centerCursor(); }
             invalidate();
             return true;
         }
         for (Btn b : btns) {
-            if (!gameMode && !b.always) { continue; }
+            if (b.cursorOnly ? gameMode : (!gameMode && !b.always)) { continue; }
             if (b.pointer == -1 && b.hit(x, y)) {
                 b.pointer = id; press(b, true); buzz(); scheduleFrame(); invalidate(); return true;
             }
@@ -402,6 +410,18 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
                 c.drawLine(cx, cy + s * 0.55f, cx + s, cy - s * 0.25f, icon);
                 break;
             }
+            case ICON_LEFT: {
+                float s = r * 0.34f;
+                c.drawLine(cx + s * 0.45f, cy - s, cx - s * 0.55f, cy, icon);
+                c.drawLine(cx - s * 0.55f, cy, cx + s * 0.45f, cy + s, icon);
+                break;
+            }
+            case ICON_RIGHT: {
+                float s = r * 0.34f;
+                c.drawLine(cx - s * 0.45f, cy - s, cx + s * 0.55f, cy, icon);
+                c.drawLine(cx + s * 0.55f, cy, cx - s * 0.45f, cy + s, icon);
+                break;
+            }
             default: break;
         }
     }
@@ -435,9 +455,9 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     protected void onDraw(Canvas c) {
         drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false, toggle.pointer != -1 ? 1f : 0f, 0.80f);
         for (Btn b : btns) {
-            if (gameMode || b.always) {
+            if (b.cursorOnly ? !gameMode : (gameMode || b.always)) {
                 float alpha = b.corner ? 1.00f : 0.90f;
-                drawBtn(c, b, b.label, b.corner, b.anim, alpha);
+                drawBtn(c, b, b.label, b.corner || b.cursorOnly, b.anim, alpha);
             }
         }
         if (!gameMode) { return; }

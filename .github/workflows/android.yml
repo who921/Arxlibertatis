@@ -224,7 +224,15 @@ jobs:
           fi
           readelf -d $L/libmain.so | grep -q "libepoxy.so" \
             || { echo "ERROR: libmain.so tidak link ke libepoxy"; exit 1; }
-          $NDKBIN/llvm-strip --strip-unneeded $L/*.so
+          # libmain.so (kode game) TIDAK di-strip penuh: nama fungsi dipertahankan supaya backtrace
+          # crash di logcat/tombstone terbaca (tanpa ini hanya alamat angka). Lib lain di-strip biasa.
+          for f in $L/*.so; do
+            if [ "$(basename $f)" = "libmain.so" ]; then
+              $NDKBIN/llvm-strip --strip-debug $f
+            else
+              $NDKBIN/llvm-strip --strip-unneeded $f
+            fi
+          done
           echo "=== NEEDED tiap library ==="
           for f in $L/*.so; do echo "-- $f"; readelf -d $f | grep -E "NEEDED|SONAME" | sed 's/.*Library //'; done
           ls -l $L
