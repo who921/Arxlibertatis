@@ -3,81 +3,133 @@ package org.arxlibertatis;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.view.Choreographer;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import org.libsdl.app.SDLActivity;
 
-// Kontrol sentuh ala game mobile: joystick kiri, geser layar kanan = lihat,
-// tombol aksi di kanan. Mode MENU: sentuhan diteruskan ke game (jadi mouse).
-public class TouchOverlay extends View {
+// Kontrol sentuh ala game mobile (gaya Genshin):
+//  - joystick MELAYANG di kiri: muncul di tempat jempol mendarat, 8 arah dengan hysteresis,
+//    dasar joystick ikut bergeser kalau ditarik terlalu jauh
+//  - geser di mana saja di kanan = kamera, di-SMOOTH per frame (bukan per event sentuh),
+//    dengan kurva percepatan (pelan = presisi, cepat = lincah) dan sisa sub-piksel disimpan
+//  - tombol aksi melengkung di sekitar ATK, animasi tekan + getar halus
+// Mode MENU: sentuhan diteruskan ke game (jadi kursor mouse) untuk inventory/buku/menu.
+public class TouchOverlay extends View implements Choreographer.FrameCallback {
+
+    // ===== Setelan yang enak diubah-ubah =====
+    private static final float LOOK_GAIN = 1.55f;       // sensitivitas dasar kamera
+    private static final float LOOK_ACCEL = 0.85f;      // tambahan gain saat swipe cepat (0 = linear)
+    private static final float LOOK_SPEED_REF = 2.2f;   // px/ms yang dianggap "cepat"
+    private static final float LOOK_SLOP_DP = 2.0f;     // abaikan getar jari di awal sentuhan
+    private static final float LOOK_SMOOTH_SEC = 0.032f;// konstanta waktu smoothing (kecil = responsif)
+    private static final float JOY_DEAD = 0.22f;        // zona mati joystick (fraksi radius)
+    private static final float JOY_ZONE = 0.42f;        // lebar area joystick (fraksi lebar layar)
 
     private static final int MOUSE_LEFT = -1;
     private static final int TOGGLE = -2;
 
+    private static final int ICON_NONE = 0, ICON_SWORD = 1, ICON_UP = 2, ICON_DOWN = 3;
+
     private static final class Btn {
         final String label;
-        final float fx, fy, fr;
+        final float ax, ay, fr;     // jarak dari pojok kanan-bawah (satuan tinggi layar) / fraksi radius
         final int key;
+        final int icon;
+        final boolean corner;       // true = posisi relatif pojok kanan-bawah, false = fraksi layar
         float cx, cy, r;
         int pointer = -1;
-        boolean always = false;   // tetap aktif di mode kursor
-        boolean flip = false;     // setelah ditekan, ganti mode GAME <-> kursor
-        Btn(String label, float fx, float fy, float fr, int key) {
-            this.label = label; this.fx = fx; this.fy = fy; this.fr = fr; this.key = key;
+        boolean always = false;     // tetap aktif di mode kursor
+        boolean flip = false;       // setelah ditekan, ganti mode GAME <-> kursor
+        float anim = 0f;            // 0 = lepas, 1 = ditekan (untuk animasi)
+        Btn(String label, boolean corner, float ax, float ay, float fr, int key, int icon) {
+            this.label = label; this.corner = corner; this.ax = ax; this.ay = ay;
+            this.fr = fr; this.key = key; this.icon = icon;
         }
         Btn top(boolean flip) { this.always = true; this.flip = flip; return this; }
         boolean hit(float x, float y) {
-            float dx = x - cx, dy = y - cy, rr = r * 1.25f;
+            float dx = x - cx, dy = y - cy, rr = r * 1.30f;   // area sentuh lebih besar dari gambar
             return dx * dx + dy * dy <= rr * rr;
         }
     }
 
-    private final Btn toggle = new Btn("GAME", 0.09f, 0.10f, 0.055f, TOGGLE);
+    private final Btn toggle = new Btn("GAME", false, 0.09f, 0.10f, 0.055f, TOGGLE, ICON_NONE);
     private final Btn[] btns = new Btn[] {
-        new Btn("ATK",  0.90f, 0.68f, 0.115f, MOUSE_LEFT),
-        new Btn("JUMP", 0.80f, 0.85f, 0.070f, KeyEvent.KEYCODE_SPACE),
-        new Btn("USE",  0.79f, 0.55f, 0.070f, KeyEvent.KEYCODE_F),
-        new Btn("MAG",  0.92f, 0.40f, 0.065f, KeyEvent.KEYCODE_CTRL_LEFT),
-        new Btn("WPN",  0.70f, 0.70f, 0.060f, KeyEvent.KEYCODE_TAB),
-        new Btn("SNK",  0.69f, 0.87f, 0.055f, KeyEvent.KEYCODE_C),
-        new Btn("INV",  0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I).top(true),
-        new Btn("BOOK", 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL).top(true),
-        new Btn("HP",   0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H).top(false),
-        new Btn("MP",   0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G).top(false),
-        new Btn("ESC",  0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE).top(true),
+        // aksi utama: melengkung di sekitar ATK (a = jarak dari kanan, b = jarak dari bawah, x tinggi layar)
+        new Btn("ATK",  true, 0.20f, 0.27f, 0.120f, MOUSE_LEFT,             ICON_SWORD),
+        new Btn("JUMP", true, 0.37f, 0.12f, 0.072f, KeyEvent.KEYCODE_SPACE, ICON_UP),
+        new Btn("USE",  true, 0.38f, 0.43f, 0.072f, KeyEvent.KEYCODE_F,     ICON_NONE),
+        new Btn("MAG",  true, 0.16f, 0.58f, 0.066f, KeyEvent.KEYCODE_CTRL_LEFT, ICON_NONE),
+        new Btn("WPN",  true, 0.50f, 0.28f, 0.062f, KeyEvent.KEYCODE_TAB,   ICON_NONE),
+        new Btn("SNK",  true, 0.57f, 0.10f, 0.056f, KeyEvent.KEYCODE_C,     ICON_DOWN),
+        // baris atas
+        new Btn("INV",  false, 0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I,      ICON_NONE).top(true),
+        new Btn("BOOK", false, 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL,    ICON_NONE).top(true),
+        new Btn("HP",   false, 0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H,      ICON_NONE).top(false),
+        new Btn("MP",   false, 0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G,      ICON_NONE).top(false),
+        new Btn("ESC",  false, 0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE, ICON_NONE).top(true),
     };
 
     private final int[] joyKeys = {
         KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_D };
     private final boolean[] joyDown = new boolean[4];
+    private final boolean[] wantBuf = new boolean[4];
 
     private boolean gameMode = false;
     private int joyPointer = -1, lookPointer = -1;
-    private float joyCx, joyCy, joyR, joyX, joyY, lastX, lastY, vw, vh;
-    private final float lookSens = 1.3f;
+    private float joyHomeX, joyHomeY, joyCx, joyCy, joyR, joyX, joyY, vw, vh;
+    private boolean joyActive = false;
+
+    // kamera
+    private float lastX, lastY, downX, downY, slopPx;
+    private long lastMoveTime;
+    private boolean lookStarted = false;
+    private float pendX, pendY;     // gerakan yang belum dikirim (sudah dikali gain)
+    private float remX, remY;       // sisa sub-piksel
+    private long lastFrameNs = 0;
+    private boolean frameQueued = false;
+
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public TouchOverlay(Context c) {
         super(c);
         setFocusable(false);
         setFocusableInTouchMode(false);
+        setHapticFeedbackEnabled(true);
         line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(3f);
         text.setTextAlign(Paint.Align.CENTER);
-        text.setFakeBoldText(true);
+        text.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        text.setShadowLayer(4f, 0f, 2f, 0xAA000000);
+        icon.setStyle(Paint.Style.STROKE);
+        icon.setStrokeCap(Paint.Cap.ROUND);
+        icon.setStrokeJoin(Paint.Join.ROUND);
+        slopPx = LOOK_SLOP_DP * c.getResources().getDisplayMetrics().density;
     }
 
+    // ---------------------------------------------------------------- layout
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         vw = w; vh = h;
-        toggle.cx = toggle.fx * w; toggle.cy = toggle.fy * h; toggle.r = toggle.fr * h;
-        for (Btn b : btns) { b.cx = b.fx * w; b.cy = b.fy * h; b.r = b.fr * h; }
-        joyCx = 0.15f * w; joyCy = 0.70f * h; joyR = 0.17f * h;
+        place(toggle);
+        for (Btn b : btns) { place(b); }
+        joyR = 0.17f * h;
+        joyHomeX = 0.15f * w; joyHomeY = 0.70f * h;
+        if (joyPointer == -1) { joyCx = joyHomeX; joyCy = joyHomeY; }
     }
 
+    private void place(Btn b) {
+        b.r = b.fr * vh;
+        if (b.corner) { b.cx = vw - b.ax * vh; b.cy = vh - b.ay * vh; }
+        else { b.cx = b.ax * vw; b.cy = b.ay * vh; }
+    }
+
+    // ------------------------------------------------------------ input -> game
     private void key(int code, boolean down) {
         if (down) { SDLActivity.onNativeKeyDown(code); } else { SDLActivity.onNativeKeyUp(code); }
     }
@@ -91,10 +143,39 @@ public class TouchOverlay extends View {
         if (b.key == MOUSE_LEFT) { mouseButton(down); } else { key(b.key, down); }
     }
 
+    private void buzz() {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    // ---------------------------------------------------------------- joystick
+    // 8 arah: tiap tombol WASD aktif kalau komponen arahnya cukup besar (hysteresis supaya
+    // tidak berkedip di batas sektor). Selain itu dasar joystick ikut jempol kalau ditarik jauh.
     private void updateJoystick() {
         float dx = joyX - joyCx, dy = joyY - joyCy;
-        float t = joyR * 0.30f;
-        boolean[] want = { dy < -t, dy > t, dx < -t, dx > t };
+        float mag = (float) Math.sqrt(dx * dx + dy * dy);
+
+        if (mag > joyR) {   // dasar mengikuti jari
+            float k = (mag - joyR) / mag;
+            joyCx += dx * k; joyCy += dy * k;
+            float m = joyR * 1.1f;
+            joyCx = Math.max(m, Math.min(vw * JOY_ZONE, joyCx));
+            joyCy = Math.max(m, Math.min(vh - m, joyCy));
+            dx = joyX - joyCx; dy = joyY - joyCy;
+            mag = (float) Math.sqrt(dx * dx + dy * dy);
+        }
+
+        boolean[] want = wantBuf;
+        want[0] = want[1] = want[2] = want[3] = false;
+        float dead = joyR * (joyActive ? JOY_DEAD * 0.7f : JOY_DEAD);
+        if (mag > dead) {
+            float nx = dx / mag, ny = dy / mag;
+            float[] comp = { -ny, ny, -nx, nx };        // maju, mundur, kiri, kanan
+            for (int i = 0; i < 4; i++) {
+                float th = joyDown[i] ? 0.30f : 0.42f;
+                want[i] = comp[i] > th;
+            }
+        }
+        joyActive = want[0] || want[1] || want[2] || want[3];
         for (int i = 0; i < 4; i++) {
             if (want[i] != joyDown[i]) { joyDown[i] = want[i]; key(joyKeys[i], want[i]); }
         }
@@ -104,41 +185,132 @@ public class TouchOverlay extends View {
         for (int i = 0; i < 4; i++) {
             if (joyDown[i]) { joyDown[i] = false; key(joyKeys[i], false); }
         }
+        joyActive = false;
         joyPointer = -1;
+        joyCx = joyHomeX; joyCy = joyHomeY;
     }
 
-    private void releaseAll() {
-        releaseJoystick();
-        lookPointer = -1;
-        for (Btn b : btns) {
-            if (b.pointer != -1) { press(b, false); b.pointer = -1; }
+    // ------------------------------------------------------------------ kamera
+    // Gerakan jari tidak langsung dikirim. Ditampung di pend*, lalu tiap frame (Choreographer)
+    // sebagian dikirim dengan peluruhan eksponensial -> gerakan merata di semua frame meski event
+    // sentuh datang tidak teratur, dan berhenti halus saat jari dilepas. SDL hanya menerima
+    // integer, jadi sisa pecahan disimpan di rem* (sebelumnya gerakan kecil terpotong jadi 0 = kaku).
+    private void addLook(float dx, float dy, long dtMs) {
+        float dist = (float) Math.sqrt(dx * dx + dy * dy);
+        float speed = dist / Math.max(4, dtMs);                 // px/ms
+        float t = Math.min(speed / LOOK_SPEED_REF, 1.5f);
+        float gain = LOOK_GAIN * (0.85f + LOOK_ACCEL * t * t / (1f + t));
+        pendX += dx * gain;
+        pendY += dy * gain;
+        scheduleFrame();
+    }
+
+    private void scheduleFrame() {
+        if (!frameQueued && isAttachedToWindow()) {
+            frameQueued = true;
+            Choreographer.getInstance().postFrameCallback(this);
         }
     }
 
-    private boolean pointerDown(int id, float x, float y) {
+    @Override
+    public void doFrame(long frameTimeNanos) {
+        frameQueued = false;
+        float dt = lastFrameNs == 0 ? 0.016f : (frameTimeNanos - lastFrameNs) / 1e9f;
+        lastFrameNs = frameTimeNanos;
+        dt = Math.max(0.004f, Math.min(dt, 0.05f));
+
+        boolean more = false;
+
+        // look
+        if (Math.abs(pendX) > 0.02f || Math.abs(pendY) > 0.02f) {
+            float k = 1f - (float) Math.exp(-dt / LOOK_SMOOTH_SEC);
+            float ox = pendX * k, oy = pendY * k;
+            pendX -= ox; pendY -= oy;
+            remX += ox; remY += oy;
+            int ix = (int) remX, iy = (int) remY;
+            remX -= ix; remY -= iy;
+            if (ix != 0 || iy != 0) {
+                SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE, ix, iy, true);
+            }
+            more = true;
+        } else {
+            pendX = pendY = 0f;
+            if (lookPointer == -1) { remX = remY = 0f; }
+        }
+
+        // animasi tombol
+        boolean animating = false;
+        for (Btn b : btns) {
+            float target = b.pointer != -1 ? 1f : 0f;
+            if (b.anim != target) {
+                b.anim += (target - b.anim) * Math.min(1f, dt * 22f);
+                if (Math.abs(target - b.anim) < 0.02f) { b.anim = target; }
+                animating = true;
+            }
+        }
+        if (animating) { invalidate(); more = true; }
+
+        if (more || lookPointer != -1) {
+            lastFrameNs = frameTimeNanos;
+            scheduleFrame();
+        } else {
+            lastFrameNs = 0;
+        }
+    }
+
+    private void clearLook() {
+        pendX = pendY = remX = remY = 0f;
+        lookPointer = -1;
+        lookStarted = false;
+    }
+
+    // ------------------------------------------------------------------ sentuhan
+    private void releaseAll() {
+        releaseJoystick();
+        clearLook();
+        for (Btn b : btns) {
+            if (b.pointer != -1) { press(b, false); b.pointer = -1; }
+        }
+        invalidate();
+    }
+
+    private boolean pointerDown(int id, float x, float y, long t) {
         if (toggle.hit(x, y)) {
             gameMode = !gameMode;
             toggle.pointer = id;
+            buzz();
             if (!gameMode) { releaseAll(); }
             invalidate();
             return true;
         }
         for (Btn b : btns) {
             if (!gameMode && !b.always) { continue; }
-            if (b.pointer == -1 && b.hit(x, y)) { b.pointer = id; press(b, true); invalidate(); return true; }
+            if (b.pointer == -1 && b.hit(x, y)) {
+                b.pointer = id; press(b, true); buzz(); scheduleFrame(); invalidate(); return true;
+            }
         }
         if (!gameMode) { return false; }
-        if (joyPointer == -1 && x < vw * 0.40f) {
-            joyPointer = id; joyX = x; joyY = y; updateJoystick(); invalidate(); return true;
+        if (joyPointer == -1 && x < vw * JOY_ZONE) {
+            joyPointer = id;
+            float m = joyR * 1.1f;       // joystick melayang di tempat jempol mendarat
+            joyCx = Math.max(m, Math.min(vw * JOY_ZONE, x));
+            joyCy = Math.max(m, Math.min(vh - m, y));
+            joyX = x; joyY = y;
+            updateJoystick(); invalidate();
+            return true;
         }
-        if (lookPointer == -1) { lookPointer = id; lastX = x; lastY = y; }
+        if (lookPointer == -1) {
+            lookPointer = id; lastX = downX = x; lastY = downY = y; lastMoveTime = t;
+            lookStarted = false;
+            scheduleFrame();
+        }
         return true;
     }
 
     private void pointerUp(int id) {
         if (toggle.pointer == id) { toggle.pointer = -1; }
         if (id == joyPointer) { releaseJoystick(); invalidate(); }
-        if (id == lookPointer) { lookPointer = -1; }
+        if (id == lookPointer) { lookPointer = -1; lookStarted = false; }  // sisa pend* tetap meluruh halus
         for (Btn b : btns) {
             if (b.pointer == id) {
                 b.pointer = -1;
@@ -147,8 +319,9 @@ public class TouchOverlay extends View {
                     // INV/BOOK/ESC membuka layar yang butuh kursor (inventory, buku, menu):
                     // otomatis pindah ke mode kursor (sentuhan = mouse), tekan lagi untuk kembali.
                     gameMode = !gameMode;
-                    if (!gameMode) { releaseJoystick(); lookPointer = -1; }
+                    if (!gameMode) { releaseJoystick(); clearLook(); }
                 }
+                scheduleFrame();
                 invalidate();
             }
         }
@@ -159,7 +332,7 @@ public class TouchOverlay extends View {
         int a = e.getActionMasked();
         int idx = e.getActionIndex();
         if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN) {
-            return pointerDown(e.getPointerId(idx), e.getX(idx), e.getY(idx));
+            return pointerDown(e.getPointerId(idx), e.getX(idx), e.getY(idx), e.getEventTime());
         }
         if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_POINTER_UP) {
             pointerUp(e.getPointerId(idx));
@@ -176,9 +349,16 @@ public class TouchOverlay extends View {
                 if (id == joyPointer) {
                     joyX = x; joyY = y; updateJoystick(); invalidate();
                 } else if (id == lookPointer) {
-                    SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE,
-                        (x - lastX) * lookSens, (y - lastY) * lookSens, true);
-                    lastX = x; lastY = y;
+                    if (!lookStarted) {
+                        float sx = x - downX, sy = y - downY;
+                        if (sx * sx + sy * sy < slopPx * slopPx) { continue; }
+                        lookStarted = true;
+                        lastX = x; lastY = y; lastMoveTime = e.getEventTime();
+                        continue;
+                    }
+                    long t = e.getEventTime();
+                    addLook(x - lastX, y - lastY, t - lastMoveTime);
+                    lastX = x; lastY = y; lastMoveTime = t;
                 }
             }
             return true;
@@ -186,40 +366,97 @@ public class TouchOverlay extends View {
         return gameMode;
     }
 
-    private void drawBtn(Canvas c, Btn b, String label, boolean active) {
-        fill.setColor(active ? 0x99FFFFFF : 0x44FFFFFF);
-        c.drawCircle(b.cx, b.cy, b.r, fill);
-        line.setColor(0xAAFFFFFF);
-        c.drawCircle(b.cx, b.cy, b.r, line);
-        text.setColor(0xFFFFFFFF);
-        text.setTextSize(b.r * 0.55f);
-        c.drawText(label, b.cx, b.cy + b.r * 0.2f, text);
+    // ------------------------------------------------------------------ gambar
+    private void drawIcon(Canvas c, Btn b, float scale) {
+        float r = b.r * scale;
+        icon.setColor(0xFFFFFFFF);
+        icon.setStrokeWidth(Math.max(3f, r * 0.11f));
+        float cx = b.cx, cy = b.cy;
+        switch (b.icon) {
+            case ICON_SWORD: {
+                float s = r * 0.42f;
+                c.drawLine(cx - s, cy + s, cx + s, cy - s, icon);                 // bilah
+                c.drawLine(cx - s * 0.15f - s * 0.55f, cy + s * 0.15f - s * 0.55f,
+                           cx - s * 0.15f + s * 0.55f, cy + s * 0.15f + s * 0.55f, icon); // pelindung
+                c.drawLine(cx - s, cy + s, cx - s * 1.3f, cy + s * 1.3f, icon);   // gagang
+                break;
+            }
+            case ICON_UP: {
+                float s = r * 0.36f;
+                c.drawLine(cx - s, cy + s * 0.25f, cx, cy - s * 0.55f, icon);
+                c.drawLine(cx, cy - s * 0.55f, cx + s, cy + s * 0.25f, icon);
+                c.drawLine(cx - s, cy + s * 0.85f, cx, cy, icon);
+                c.drawLine(cx, cy, cx + s, cy + s * 0.85f, icon);
+                break;
+            }
+            case ICON_DOWN: {
+                float s = r * 0.36f;
+                c.drawLine(cx - s, cy - s * 0.25f, cx, cy + s * 0.55f, icon);
+                c.drawLine(cx, cy + s * 0.55f, cx + s, cy - s * 0.25f, icon);
+                break;
+            }
+            default: break;
+        }
+    }
+
+    private void drawBtn(Canvas c, Btn b, String label, boolean showIcon, float anim, float alpha) {
+        float scale = 1f - 0.10f * anim;
+        float r = b.r * scale;
+        int a = (int) (alpha * 255);
+        // bayangan lembut
+        fill.setColor((a * 0x40 / 255) << 24);
+        c.drawCircle(b.cx, b.cy + r * 0.06f, r * 1.05f, fill);
+        // badan tombol
+        int body = (int) ((0x30 + 0x58 * anim) * alpha);
+        fill.setColor((body << 24) | 0xFFFFFF);
+        c.drawCircle(b.cx, b.cy, r, fill);
+        // cincin
+        line.setStrokeWidth(Math.max(2f, r * 0.05f));
+        line.setColor(((int) ((0x99 + 0x66 * anim) * alpha) << 24) | 0xFFFFFF);
+        c.drawCircle(b.cx, b.cy, r, line);
+        // isi
+        if (showIcon && b.icon != ICON_NONE) {
+            drawIcon(c, b, scale);
+        } else {
+            text.setColor((a << 24) | 0xFFFFFF);
+            text.setTextSize(r * (label.length() > 3 ? 0.40f : 0.48f));
+            c.drawText(label, b.cx, b.cy + r * 0.17f, text);
+        }
     }
 
     @Override
     protected void onDraw(Canvas c) {
-        drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false);
+        drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false, toggle.pointer != -1 ? 1f : 0f, 0.80f);
         for (Btn b : btns) {
-            if (gameMode || b.always) { drawBtn(c, b, b.label, b.pointer != -1); }
+            if (gameMode || b.always) {
+                float alpha = b.corner ? 0.90f : 0.80f;
+                drawBtn(c, b, b.label, b.corner, b.anim, alpha);
+            }
         }
         if (!gameMode) { return; }
-        fill.setColor(0x33FFFFFF);
+
+        // joystick melayang: cincin hantu di posisi awal saat tidak disentuh
+        boolean on = joyPointer != -1;
+        fill.setColor(on ? 0x26FFFFFF : 0x14FFFFFF);
         c.drawCircle(joyCx, joyCy, joyR, fill);
-        line.setColor(0x88FFFFFF);
+        line.setStrokeWidth(on ? 3f : 2f);
+        line.setColor(on ? 0x99FFFFFF : 0x44FFFFFF);
         c.drawCircle(joyCx, joyCy, joyR, line);
         float kx = joyCx, ky = joyCy;
-        if (joyPointer != -1) {
+        if (on) {
             float dx = joyX - joyCx, dy = joyY - joyCy;
             float d = (float) Math.sqrt(dx * dx + dy * dy);
             if (d > joyR) { dx = dx / d * joyR; dy = dy / d * joyR; }
             kx = joyCx + dx; ky = joyCy + dy;
         }
-        fill.setColor(0x88FFFFFF);
-        c.drawCircle(kx, ky, joyR * 0.38f, fill);
+        fill.setColor(on ? 0xAAFFFFFF : 0x55FFFFFF);
+        c.drawCircle(kx, ky, joyR * 0.36f, fill);
     }
 
     @Override
     protected void onDetachedFromWindow() {
+        Choreographer.getInstance().removeFrameCallback(this);
+        frameQueued = false;
         releaseAll();
         super.onDetachedFromWindow();
     }

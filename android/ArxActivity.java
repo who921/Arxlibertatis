@@ -72,7 +72,8 @@ public class ArxActivity extends SDLActivity {
         } catch (Exception e) { }
         // Pakai seluruh layar termasuk area notch/poni, supaya ukuran surface = ukuran layar
         // (sebelumnya 1545x720 vs 1600x720 -> gambar geser).
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            | WindowManager.LayoutParams.FLAG_FULLSCREEN
             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         if (Build.VERSION.SDK_INT >= 28) {

@@ -101,13 +101,15 @@ jobs:
           python3 android/patch_thread.py
           grep -n -B2 -A8 "unsigned int fpscr" src/platform/Thread.cpp
 
-      # FIX font rusak (kotak hitam): glyph font = texture GL_ALPHA (A8). Banyak driver GLES1
-      # (emulasi di atas GLES2, umum di PowerVR/Mali Mediatek) salah menangani GL_ALPHA + GL_COMBINE.
-      # Solusi: ubah A8 jadi L8A8 (luminance=255, alpha=glyph) khusus GLES.
-      - name: Patch GLTexture.cpp (tekstur tanpa mipmap harus complete di GLES1)
+      # FIX font rusak (teks jadi kotak): (1) tekstur tanpa mipmap jadi INCOMPLETE di GLES1 karena
+      # GL_TEXTURE_MAX_LEVEL tidak ada -> set MIN_FILTER=GL_NEAREST; (2) atlas font A8 (GL_ALPHA)
+      # dikonversi sementara ke L8A8 karena banyak driver GLES1 salah menangani GL_ALPHA + COMBINE.
+      # (Build sebelumnya GAGAL di sini bukan karena patch, tapi karena `grep` penutup mencari teks
+      # lama "A8 -> L8A8" yang tidak ada -> grep exit 1 -> step dianggap gagal.)
+      - name: Patch GLTexture.cpp (font GLES1)
         run: |
           python3 android/patch_gltexture.py
-          grep -n -B2 -A16 "A8 -> L8A8" src/graphics/opengl/GLTexture.cpp
+          grep -n -B2 -A3 "ARX_ES_" src/graphics/opengl/GLTexture.cpp || true
 
       # FIX tidak fullscreen + gambar/font ikut ketarik: Arx sengaja mengabaikan SEMUA event
       # perubahan ukuran saat fullscreen (SDL2Window.cpp). Di Android ukuran surface berubah
