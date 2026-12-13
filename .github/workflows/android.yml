@@ -111,6 +111,12 @@ jobs:
           python3 android/patch_gltexture.py
           grep -n -B2 -A3 "ARX_ES_" src/graphics/opengl/GLTexture.cpp || true
 
+      # FIX crash Resume/Load Game: struct save dibaca dari alamat tidak rata (vldr -> SIGBUS di ARM32)
+      - name: Patch ChangeLevel.cpp (struct save rata)
+        run: |
+          python3 android/patch_changelevel_align.py
+          grep -c "arxAlignedCopy<" src/scene/ChangeLevel.cpp
+
       - name: Patch SDL2Window.cpp (ikut ukuran surface Android saat fullscreen)
         run: |
           python3 android/patch_sdl2window.py

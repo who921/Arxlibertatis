@@ -46,12 +46,17 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         boolean flip = false;       // setelah ditekan, ganti mode GAME <-> kursor
         boolean cursorOnly = false; // hanya aktif/tampil di mode kursor (D-pad kamera saat inventory terbuka)
         float anim = 0f;            // 0 = lepas, 1 = ditekan (untuk animasi)
+        boolean latch = false;      // tombol kunci: sekali tekan = aktif, tekan lagi = mati (RUN, WALK)
+        boolean latched = false;
+        boolean holdAcrossMode = false; // tetap ditahan walau mode game <-> kursor berganti (MAG)
         Btn(String label, boolean corner, float ax, float ay, float fr, int key, int icon) {
             this.label = label; this.corner = corner; this.ax = ax; this.ay = ay;
             this.fr = fr; this.key = key; this.icon = icon;
         }
         Btn top(boolean flip) { this.always = true; this.flip = flip; return this; }
         Btn pad() { this.cursorOnly = true; return this; }
+        Btn latch() { this.latch = true; return this; }
+        Btn hold() { this.holdAcrossMode = true; return this; }
         boolean hit(float x, float y) {
             float dx = x - cx, dy = y - cy, rr = r * 1.30f;   // area sentuh lebih besar dari gambar
             return dx * dx + dy * dy <= rr * rr;
@@ -64,9 +69,13 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         new Btn("ATK",  true, 0.25f, 0.30f, 0.105f, MOUSE_LEFT,             ICON_SWORD),
         new Btn("JUMP", true, 0.42f, 0.17f, 0.066f, KeyEvent.KEYCODE_SPACE, ICON_UP),
         new Btn("USE",  true, 0.42f, 0.45f, 0.066f, KeyEvent.KEYCODE_F,     ICON_NONE),
-        new Btn("MAG",  true, 0.22f, 0.60f, 0.060f, KeyEvent.KEYCODE_CTRL_LEFT, ICON_NONE),
+        new Btn("MAG",  true, 0.22f, 0.60f, 0.060f, KeyEvent.KEYCODE_CTRL_LEFT, ICON_NONE).hold(),
         new Btn("WPN",  true, 0.55f, 0.31f, 0.057f, KeyEvent.KEYCODE_TAB,   ICON_NONE),
         new Btn("SNK",  true, 0.61f, 0.14f, 0.052f, KeyEvent.KEYCODE_C,     ICON_DOWN),
+        // RUN = kunci maju (auto-run): Arx sudah berlari secara default, jadi yang berguna di layar sentuh
+        // adalah menahan "maju" tanpa jempol. WALK = mode jalan pelan/mengendap (tombol Shift di Arx).
+        new Btn("RUN",  true, 0.78f, 0.16f, 0.055f, KeyEvent.KEYCODE_W,          ICON_NONE).latch(),
+        new Btn("WALK", true, 0.70f, 0.31f, 0.050f, KeyEvent.KEYCODE_SHIFT_LEFT, ICON_NONE).latch(),
         // baris atas
         new Btn("INV",  false, 0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I,      ICON_NONE).top(true),
         new Btn("BOOK", false, 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL,    ICON_NONE).top(false),
@@ -84,6 +93,10 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_D };
     private final boolean[] joyDown = new boolean[4];
     private final boolean[] wantBuf = new boolean[4];
+
+    private boolean autoRun = false;
+    private float lastRuneX, lastRuneY;
+    private int runePointer = -1;       // jari kedua yang menggambar rune saat MAG ditahan (mode kursor)
 
     private boolean gameMode = false;
     private int joyPointer = -1, lookPointer = -1;
@@ -122,8 +135,8 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private void applyMode(boolean game) {
         if (game == gameMode) { return; }
         gameMode = game;
-        releaseAll();
-        if (!game) { centerCursor(); }
+        releaseForModeChange();
+        if (!game && runePointer == -1) { centerCursor(); }
         invalidate();
     }
 
@@ -191,6 +204,51 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
+    private boolean visible(Btn b) {
+        if (b.cursorOnly) { return !gameMode; }
+        return gameMode || b.always || (b.holdAcrossMode && b.pointer != -1);
+    }
+
+    private Btn magHeld() {
+        for (Btn b : btns) { if (b.holdAcrossMode && b.pointer != -1) { return b; } }
+        return null;
+    }
+
+    private void applyLatch(Btn b) {
+        if (b.key == KeyEvent.KEYCODE_W) {
+            autoRun = b.latched;
+            key(KeyEvent.KEYCODE_W, autoRun || joyDown[0]);
+        } else {
+            key(b.key, b.latched);
+        }
+    }
+
+    private void unlatchAll() {
+        for (Btn b : btns) {
+            if (b.latched) { b.latched = false; applyLatch(b); }
+        }
+    }
+
+    private void mouseAbs(int state, int action, float x, float y) {
+        SDLActivity.onNativeMouse(state, action, x, y, false);
+    }
+
+    // Pergantian mode (menu, inventory, sihir): lepas joystick/kamera/kunci, tapi MAG yang sedang ditahan
+    // JANGAN dilepas -- kalau dilepas, Ctrl ikut terlepas dan sihir langsung batal.
+    private void releaseForModeChange() {
+        releaseJoystick();
+        clearLook();
+        unlatchAll();
+        for (Btn b : btns) {
+            if (b.pointer != -1 && !b.holdAcrossMode) { press(b, false); b.pointer = -1; }
+        }
+        if (runePointer != -1 && magHeld() == null) {
+            mouseAbs(0, MotionEvent.ACTION_UP, vw * 0.5f, vh * 0.5f);
+            runePointer = -1;
+        }
+        invalidate();
+    }
+
     // ---------------------------------------------------------------- joystick
     // 8 arah: tiap tombol WASD aktif kalau komponen arahnya cukup besar (hysteresis supaya
     // tidak berkedip di batas sektor). Selain itu dasar joystick ikut jempol kalau ditarik jauh.
@@ -221,13 +279,28 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         }
         joyActive = want[0] || want[1] || want[2] || want[3];
         for (int i = 0; i < 4; i++) {
-            if (want[i] != joyDown[i]) { joyDown[i] = want[i]; key(joyKeys[i], want[i]); }
+            if (want[i] != joyDown[i]) {
+                joyDown[i] = want[i];
+                if (i == 1 && want[1] && autoRun) { cancelAutoRun(); }   // tarik mundur = batalkan auto-run
+                key(joyKeys[i], i == 0 ? (want[0] || autoRun) : want[i]);
+            }
         }
+    }
+
+    private void cancelAutoRun() {
+        for (Btn b : btns) {
+            if (b.latch && b.key == KeyEvent.KEYCODE_W && b.latched) { b.latched = false; autoRun = false; }
+        }
+        invalidate();
     }
 
     private void releaseJoystick() {
         for (int i = 0; i < 4; i++) {
-            if (joyDown[i]) { joyDown[i] = false; key(joyKeys[i], false); }
+            if (joyDown[i]) {
+                joyDown[i] = false;
+                if (i == 0 && autoRun) { continue; }      // auto-run: tombol maju tetap ditahan
+                key(joyKeys[i], false);
+            }
         }
         joyActive = false;
         joyPointer = -1;
@@ -285,7 +358,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         // animasi tombol
         boolean animating = false;
         for (Btn b : btns) {
-            float target = b.pointer != -1 ? 1f : 0f;
+            float target = (b.pointer != -1 || b.latched) ? 1f : 0f;
             if (b.anim != target) {
                 b.anim += (target - b.anim) * Math.min(1f, dt * 22f);
                 if (Math.abs(target - b.anim) < 0.02f) { b.anim = target; }
@@ -312,8 +385,13 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private void releaseAll() {
         releaseJoystick();
         clearLook();
+        unlatchAll();
+        if (runePointer != -1) { mouseAbs(0, MotionEvent.ACTION_UP, vw * 0.5f, vh * 0.5f); runePointer = -1; }
         for (Btn b : btns) {
-            if (b.pointer != -1) { press(b, false); b.pointer = -1; }
+            if (b.pointer != -1) {
+                if (!b.latch) { press(b, false); }
+                b.pointer = -1;
+            }
         }
         invalidate();
     }
@@ -329,10 +407,19 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
             return true;
         }
         for (Btn b : btns) {
-            if (b.cursorOnly ? gameMode : (!gameMode && !b.always)) { continue; }
+            if (!visible(b)) { continue; }
             if (b.pointer == -1 && b.hit(x, y)) {
-                b.pointer = id; press(b, true); buzz(); scheduleFrame(); invalidate(); return true;
+                b.pointer = id;
+                if (b.latch) { b.latched = !b.latched; applyLatch(b); } else { press(b, true); }
+                buzz(); scheduleFrame(); invalidate(); return true;
             }
+        }
+        if (!gameMode && magHeld() != null && runePointer == -1) {
+            // MAG ditahan: jari kedua menggambar rune. Diteruskan ke Arx sebagai mouse absolut (tombol kiri ditahan).
+            runePointer = id;
+            lastRuneX = x; lastRuneY = y;
+            mouseAbs(1, MotionEvent.ACTION_DOWN, x, y);
+            return true;
         }
         if (!gameMode) { return false; }
         if (joyPointer == -1 && x < vw * JOY_ZONE) {
@@ -355,10 +442,12 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private void pointerUp(int id) {
         if (toggle.pointer == id) { toggle.pointer = -1; }
         if (id == joyPointer) { releaseJoystick(); invalidate(); }
+        if (id == runePointer) { runePointer = -1; mouseAbs(0, MotionEvent.ACTION_UP, lastRuneX, lastRuneY); }
         if (id == lookPointer) { lookPointer = -1; lookStarted = false; }  // sisa pend* tetap meluruh halus
         for (Btn b : btns) {
             if (b.pointer == id) {
                 b.pointer = -1;
+                if (b.latch) { scheduleFrame(); invalidate(); continue; }   // tombol kunci: tidak ada "lepas"
                 press(b, false);
                 if (b.flip) {
                     // INV/BOOK/ESC membuka layar yang butuh kursor (inventory, buku, menu):
@@ -385,6 +474,15 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         }
         if (a == MotionEvent.ACTION_CANCEL) {
             releaseAll();
+            return true;
+        }
+        if (a == MotionEvent.ACTION_MOVE && !gameMode && runePointer != -1) {
+            for (int i = 0; i < e.getPointerCount(); i++) {
+                if (e.getPointerId(i) == runePointer) {
+                    lastRuneX = e.getX(i); lastRuneY = e.getY(i);
+                    mouseAbs(1, MotionEvent.ACTION_MOVE, lastRuneX, lastRuneY);
+                }
+            }
             return true;
         }
         if (a == MotionEvent.ACTION_MOVE && gameMode) {
@@ -485,7 +583,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     protected void onDraw(Canvas c) {
         drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false, toggle.pointer != -1 ? 1f : 0f, 0.80f);
         for (Btn b : btns) {
-            if (b.cursorOnly ? !gameMode : (gameMode || b.always)) {
+            if (visible(b)) {
                 float alpha = b.corner ? 1.00f : 0.90f;
                 drawBtn(c, b, b.label, b.corner || b.cursorOnly, b.anim, alpha);
             }
