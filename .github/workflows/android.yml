@@ -185,7 +185,7 @@ jobs:
           ninja -t commands arx | grep -E " -o arx( |$)" | tail -n 1 > /tmp/link.txt
           echo "=== PERINTAH LINK ASLI ==="
           cut -c1-1500 /tmp/link.txt
-          cp android/stub.c /tmp/stub.c
+          cp "$GITHUB_WORKSPACE/android/stub.c" /tmp/stub.c
           $NDKBIN/armv7a-linux-androideabi$API-clang -fPIC -c /tmp/stub.c -o /tmp/stub.o
           sed -e 's/ -pie / /g' \
               -e 's/ -o arx / -shared -Wl,-soname,libmain.so -o libmain.so /' \
