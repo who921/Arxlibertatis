@@ -7,6 +7,8 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
 import org.libsdl.app.SDLActivity;
 
 public class ArxActivity extends SDLActivity {
@@ -59,12 +61,71 @@ public class ArxActivity extends SDLActivity {
         } catch (Exception e) { }
     }
 
+
+    // Atur satu key di cfg.ini (buat section/key kalau belum ada). Dipakai sekali untuk default mobile.
+    private static String setIniKey(String ini, String section, String key, String value) {
+        String[] lines = ini.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        boolean inSec = false, secFound = false, done = false;
+        for (int i = 0; i < lines.length; i++) {
+            String ln = lines[i];
+            String t = ln.trim();
+            if (t.startsWith("[") && t.endsWith("]")) {
+                if (inSec && !done) { out.append(key).append("=").append(value).append("\n"); done = true; }
+                inSec = t.substring(1, t.length() - 1).equalsIgnoreCase(section);
+                if (inSec) { secFound = true; }
+            } else if (inSec && !done && t.replace(" ", "").startsWith(key + "=")) {
+                out.append(key).append("=").append(value).append(i < lines.length - 1 ? "\n" : "");
+                done = true;
+                continue;
+            }
+            out.append(ln);
+            if (i < lines.length - 1) { out.append("\n"); }
+        }
+        String r = out.toString();
+        if (!done) {
+            if (!secFound) { r = r + (r.endsWith("\n") || r.isEmpty() ? "" : "\n") + "[" + section + "]\n"; }
+            else if (!r.endsWith("\n")) { r = r + "\n"; }
+            r = r + key + "=" + value + "\n";
+        }
+        return r;
+    }
+
+    // Default khusus HP (sekali saja; setelah itu pengaturan di menu game dihormati):
+    //  - border_turning=false : tanpa ini, kursor yang nyangkut di tepi layar memutar kamera terus
+    //  - hud_scale_integer=false : skala HUD halus, bukan lompat 1x/1.5x/2x
+    private void applyMobileDefaults(File base) {
+        try {
+            File cfgDir = new File(base, "config");
+            File marker = new File(cfgDir, ".mobile_v2");
+            if (marker.exists()) { return; }
+            File cfg = new File(cfgDir, "cfg.ini");
+            String ini = "";
+            if (cfg.exists()) {
+                FileInputStream in = new FileInputStream(cfg);
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) { bo.write(buf, 0, n); }
+                in.close();
+                ini = new String(bo.toByteArray(), "UTF-8");
+            }
+            ini = setIniKey(ini, "input", "border_turning", "false");
+            ini = setIniKey(ini, "interface", "hud_scale_integer", "false");
+            FileOutputStream o = new FileOutputStream(cfg);
+            o.write(ini.getBytes("UTF-8"));
+            o.close();
+            marker.createNewFile();
+        } catch (Exception e) { }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         File base = baseDir();
         base.mkdirs();
         new File(base, "user").mkdirs();
         writeDefaultConfig(base);
+        applyMobileDefaults(base);
         try {
             Runtime.getRuntime().exec(new String[] { "logcat", "-c" });
             Runtime.getRuntime().exec(new String[] {

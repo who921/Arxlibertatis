@@ -59,12 +59,12 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private final Btn toggle = new Btn("GAME", false, 0.09f, 0.10f, 0.055f, TOGGLE, ICON_NONE);
     private final Btn[] btns = new Btn[] {
         // aksi utama: melengkung di sekitar ATK (a = jarak dari kanan, b = jarak dari bawah, x tinggi layar)
-        new Btn("ATK",  true, 0.20f, 0.27f, 0.120f, MOUSE_LEFT,             ICON_SWORD),
-        new Btn("JUMP", true, 0.37f, 0.12f, 0.072f, KeyEvent.KEYCODE_SPACE, ICON_UP),
-        new Btn("USE",  true, 0.38f, 0.43f, 0.072f, KeyEvent.KEYCODE_F,     ICON_NONE),
-        new Btn("MAG",  true, 0.16f, 0.58f, 0.066f, KeyEvent.KEYCODE_CTRL_LEFT, ICON_NONE),
-        new Btn("WPN",  true, 0.50f, 0.28f, 0.062f, KeyEvent.KEYCODE_TAB,   ICON_NONE),
-        new Btn("SNK",  true, 0.57f, 0.10f, 0.056f, KeyEvent.KEYCODE_C,     ICON_DOWN),
+        new Btn("ATK",  true, 0.25f, 0.30f, 0.105f, MOUSE_LEFT,             ICON_SWORD),
+        new Btn("JUMP", true, 0.42f, 0.17f, 0.066f, KeyEvent.KEYCODE_SPACE, ICON_UP),
+        new Btn("USE",  true, 0.42f, 0.45f, 0.066f, KeyEvent.KEYCODE_F,     ICON_NONE),
+        new Btn("MAG",  true, 0.22f, 0.60f, 0.060f, KeyEvent.KEYCODE_CTRL_LEFT, ICON_NONE),
+        new Btn("WPN",  true, 0.55f, 0.31f, 0.057f, KeyEvent.KEYCODE_TAB,   ICON_NONE),
+        new Btn("SNK",  true, 0.61f, 0.14f, 0.052f, KeyEvent.KEYCODE_C,     ICON_DOWN),
         // baris atas
         new Btn("INV",  false, 0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I,      ICON_NONE).top(true),
         new Btn("BOOK", false, 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL,    ICON_NONE).top(true),
@@ -141,6 +141,13 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
 
     private void press(Btn b, boolean down) {
         if (b.key == MOUSE_LEFT) { mouseButton(down); } else { key(b.key, down); }
+    }
+
+    // Gerakan kamera (relatif) ikut menggeser posisi mouse absolut di SDL sampai mentok di pojok layar.
+    // Saat pindah ke mode kursor, Arx mengira kursor di tepi -> kamera ikut berputar. Jadi kursor
+    // dipindah ke tengah layar setiap masuk mode kursor.
+    private void centerCursor() {
+        SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE, vw * 0.5f, vh * 0.5f, false);
     }
 
     private void buzz() {
@@ -279,7 +286,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
             gameMode = !gameMode;
             toggle.pointer = id;
             buzz();
-            if (!gameMode) { releaseAll(); }
+            if (!gameMode) { releaseAll(); centerCursor(); }
             invalidate();
             return true;
         }
@@ -319,7 +326,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
                     // INV/BOOK/ESC membuka layar yang butuh kursor (inventory, buku, menu):
                     // otomatis pindah ke mode kursor (sentuhan = mouse), tekan lagi untuk kembali.
                     gameMode = !gameMode;
-                    if (!gameMode) { releaseJoystick(); clearLook(); }
+                    if (!gameMode) { releaseJoystick(); clearLook(); centerCursor(); }
                 }
                 scheduleFrame();
                 invalidate();
@@ -404,10 +411,10 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         float r = b.r * scale;
         int a = (int) (alpha * 255);
         // bayangan lembut
-        fill.setColor((a * 0x40 / 255) << 24);
+        fill.setColor((a * 0x60 / 255) << 24);
         c.drawCircle(b.cx, b.cy + r * 0.06f, r * 1.05f, fill);
         // badan tombol
-        int body = (int) ((0x30 + 0x58 * anim) * alpha);
+        int body = (int) ((0x4A + 0x58 * anim) * alpha);
         fill.setColor((body << 24) | 0xFFFFFF);
         c.drawCircle(b.cx, b.cy, r, fill);
         // cincin
@@ -429,7 +436,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false, toggle.pointer != -1 ? 1f : 0f, 0.80f);
         for (Btn b : btns) {
             if (gameMode || b.always) {
-                float alpha = b.corner ? 0.90f : 0.80f;
+                float alpha = b.corner ? 1.00f : 0.90f;
                 drawBtn(c, b, b.label, b.corner, b.anim, alpha);
             }
         }
