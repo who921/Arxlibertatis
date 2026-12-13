@@ -21,9 +21,12 @@ public class TouchOverlay extends View {
         final int key;
         float cx, cy, r;
         int pointer = -1;
+        boolean always = false;   // tetap aktif di mode kursor
+        boolean flip = false;     // setelah ditekan, ganti mode GAME <-> kursor
         Btn(String label, float fx, float fy, float fr, int key) {
             this.label = label; this.fx = fx; this.fy = fy; this.fr = fr; this.key = key;
         }
+        Btn top(boolean flip) { this.always = true; this.flip = flip; return this; }
         boolean hit(float x, float y) {
             float dx = x - cx, dy = y - cy, rr = r * 1.25f;
             return dx * dx + dy * dy <= rr * rr;
@@ -38,11 +41,11 @@ public class TouchOverlay extends View {
         new Btn("MAG",  0.92f, 0.40f, 0.065f, KeyEvent.KEYCODE_CTRL_LEFT),
         new Btn("WPN",  0.70f, 0.70f, 0.060f, KeyEvent.KEYCODE_TAB),
         new Btn("SNK",  0.69f, 0.87f, 0.055f, KeyEvent.KEYCODE_C),
-        new Btn("INV",  0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I),
-        new Btn("BOOK", 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL),
-        new Btn("HP",   0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H),
-        new Btn("MP",   0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G),
-        new Btn("ESC",  0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE),
+        new Btn("INV",  0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I).top(true),
+        new Btn("BOOK", 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL).top(true),
+        new Btn("HP",   0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H).top(false),
+        new Btn("MP",   0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G).top(false),
+        new Btn("ESC",  0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE).top(true),
     };
 
     private final int[] joyKeys = {
@@ -120,10 +123,11 @@ public class TouchOverlay extends View {
             invalidate();
             return true;
         }
-        if (!gameMode) { return false; }
         for (Btn b : btns) {
+            if (!gameMode && !b.always) { continue; }
             if (b.pointer == -1 && b.hit(x, y)) { b.pointer = id; press(b, true); invalidate(); return true; }
         }
+        if (!gameMode) { return false; }
         if (joyPointer == -1 && x < vw * 0.40f) {
             joyPointer = id; joyX = x; joyY = y; updateJoystick(); invalidate(); return true;
         }
@@ -136,7 +140,17 @@ public class TouchOverlay extends View {
         if (id == joyPointer) { releaseJoystick(); invalidate(); }
         if (id == lookPointer) { lookPointer = -1; }
         for (Btn b : btns) {
-            if (b.pointer == id) { b.pointer = -1; press(b, false); invalidate(); }
+            if (b.pointer == id) {
+                b.pointer = -1;
+                press(b, false);
+                if (b.flip) {
+                    // INV/BOOK/ESC membuka layar yang butuh kursor (inventory, buku, menu):
+                    // otomatis pindah ke mode kursor (sentuhan = mouse), tekan lagi untuk kembali.
+                    gameMode = !gameMode;
+                    if (!gameMode) { releaseJoystick(); lookPointer = -1; }
+                }
+                invalidate();
+            }
         }
     }
 
@@ -185,8 +199,10 @@ public class TouchOverlay extends View {
     @Override
     protected void onDraw(Canvas c) {
         drawBtn(c, toggle, gameMode ? "MENU" : "GAME", false);
+        for (Btn b : btns) {
+            if (gameMode || b.always) { drawBtn(c, b, b.label, b.pointer != -1); }
+        }
         if (!gameMode) { return; }
-        for (Btn b : btns) { drawBtn(c, b, b.label, b.pointer != -1); }
         fill.setColor(0x33FFFFFF);
         c.drawCircle(joyCx, joyCy, joyR, fill);
         line.setColor(0x88FFFFFF);

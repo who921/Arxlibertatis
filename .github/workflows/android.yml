@@ -104,7 +104,7 @@ jobs:
       # FIX font rusak (kotak hitam): glyph font = texture GL_ALPHA (A8). Banyak driver GLES1
       # (emulasi di atas GLES2, umum di PowerVR/Mali Mediatek) salah menangani GL_ALPHA + GL_COMBINE.
       # Solusi: ubah A8 jadi L8A8 (luminance=255, alpha=glyph) khusus GLES.
-      - name: Patch GLTexture.cpp (font A8 -> L8A8 buat GLES1)
+      - name: Patch GLTexture.cpp (font A8 -> L8A8 upload GLES1)
         run: |
           python3 android/patch_gltexture.py
           grep -n -B2 -A16 "A8 -> L8A8" src/graphics/opengl/GLTexture.cpp
@@ -117,6 +117,10 @@ jobs:
         run: |
           python3 android/patch_sdl2window.py
           grep -n -B3 -A12 "ARX_ANDROID_RESIZE" src/window/SDL2Window.cpp
+
+      - name: Patch Font.cpp (teks kotak penuh di GLES1)
+        run: |
+          python3 android/patch_font.py
 
       - name: Arx Libertatis
         run: |
