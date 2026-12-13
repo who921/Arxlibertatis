@@ -97,7 +97,7 @@ public class ArxActivity extends SDLActivity {
     private void applyMobileDefaults(File base) {
         try {
             File cfgDir = new File(base, "config");
-            File marker = new File(cfgDir, ".mobile_v2");
+            File marker = new File(cfgDir, ".mobile_v3");
             if (marker.exists()) { return; }
             File cfg = new File(cfgDir, "cfg.ini");
             String ini = "";
@@ -112,6 +112,12 @@ public class ArxActivity extends SDLActivity {
             }
             ini = setIniKey(ini, "input", "border_turning", "false");
             ini = setIniKey(ini, "interface", "hud_scale_integer", "false");
+            // langkah rotasi kamera lebih halus (0.134 derajat per unit, bukan 0.406) + tanpa akselerasi bawaan;
+            // TouchOverlay.LOOK_GAIN sudah disesuaikan
+            ini = setIniKey(ini, "input", "mouse_sensitivity", "2");
+            ini = setIniKey(ini, "input", "mouse_acceleration", "0");
+            // tekstur lebih tajam di sudut miring (otomatis dibatasi ke maksimum yang didukung GPU)
+            ini = setIniKey(ini, "video", "max_anisotropic_filtering", "8");
             FileOutputStream o = new FileOutputStream(cfg);
             o.write(ini.getBytes("UTF-8"));
             o.close();

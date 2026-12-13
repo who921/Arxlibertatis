@@ -111,10 +111,6 @@ jobs:
           python3 android/patch_gltexture.py
           grep -n -B2 -A3 "ARX_ES_" src/graphics/opengl/GLTexture.cpp || true
 
-      # FIX tidak fullscreen + gambar/font ikut ketarik: Arx sengaja mengabaikan SEMUA event
-      # perubahan ukuran saat fullscreen (SDL2Window.cpp). Di Android ukuran surface berubah
-      # sesudah startup (1545x665 -> ukuran layar penuh), jadi Arx terkunci di ukuran awal
-      # (log: "Using fullscreen desktop mode 1545x665") dan viewport tidak cocok dengan layar.
       - name: Patch SDL2Window.cpp (ikut ukuran surface Android saat fullscreen)
         run: |
           python3 android/patch_sdl2window.py
@@ -147,12 +143,17 @@ jobs:
           set(CMAKE_C_COMPILE_OPTIONS_PIE "-fPIC")
           set(CMAKE_CXX_COMPILE_OPTIONS_PIE "-fPIC")
           EOF
+          # FIX CRASH load game/Resume: clang ARM32 memakai `vldr` untuk float di alamat tidak rata
+          # (struct save berformat packed). vldr selalu SIGBUS -> paksa akses tidak rata jadi per-byte.
+          UNALIGN=""
+          if [ "$ABI" = "armeabi-v7a" ]; then UNALIGN="-mno-unaligned-access"; fi
           export PKG_CONFIG_LIBDIR=$PREFIX/lib/pkgconfig
           export PKG_CONFIG_SYSROOT_DIR=/
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
             -DCMAKE_PROJECT_INCLUDE=/tmp/fixpie.cmake \
+            -DCMAKE_C_FLAGS="$UNALIGN" -DCMAKE_CXX_FLAGS="$UNALIGN" \
             -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_FIND_ROOT_PATH=$PREFIX \
             -DBoost_DIR=$PREFIX/lib/cmake/Boost \
             -DSDL2_DIR=$PREFIX/lib/cmake/SDL2 \
@@ -239,6 +240,19 @@ jobs:
 
           cp /tmp/sdl/android-project/app/src/main/java/org/libsdl/app/*.java apk/java/org/libsdl/app/
           sed -i 's/HIDDeviceManager.acquire(this)/null/' apk/java/org/libsdl/app/SDLActivity.java
+          # hook mode kontrol otomatis: SDLActivity.setRelativeMouseEnabled -> TouchOverlay.onRelativeMouse
+          python3 - <<'PYEOF'
+          import re
+          p = "apk/java/org/libsdl/app/SDLActivity.java"
+          s = open(p, encoding="utf-8").read()
+          m = re.search(r"public static boolean setRelativeMouseEnabled\(boolean enabled\)\s*\{", s)
+          if m:
+              s = s[:m.end()] + "\n        org.arxlibertatis.TouchOverlay.onRelativeMouse(enabled);" + s[m.end():]
+              open(p, "w", encoding="utf-8").write(s)
+              print("hook relative mouse OK")
+          else:
+              print("PERINGATAN: setRelativeMouseEnabled tidak ditemukan -> mode otomatis nonaktif, pakai tombol mode manual")
+          PYEOF
 
           cp android/ArxActivity.java apk/java/org/arxlibertatis/ArxActivity.java
           cp android/TouchOverlay.java apk/java/org/arxlibertatis/TouchOverlay.java

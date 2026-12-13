@@ -21,7 +21,7 @@ import org.libsdl.app.SDLActivity;
 public class TouchOverlay extends View implements Choreographer.FrameCallback {
 
     // ===== Setelan yang enak diubah-ubah =====
-    private static final float LOOK_GAIN = 1.55f;       // sensitivitas dasar kamera
+    private static final float LOOK_GAIN = 4.7f;        // sensitivitas dasar kamera (disetel utk mouse_sensitivity=2)
     private static final float LOOK_ACCEL = 0.85f;      // tambahan gain saat swipe cepat (0 = linear)
     private static final float LOOK_SPEED_REF = 2.2f;   // px/ms yang dianggap "cepat"
     private static final float LOOK_SLOP_DP = 2.0f;     // abaikan getar jari di awal sentuhan
@@ -69,10 +69,10 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
         new Btn("SNK",  true, 0.61f, 0.14f, 0.052f, KeyEvent.KEYCODE_C,     ICON_DOWN),
         // baris atas
         new Btn("INV",  false, 0.60f, 0.10f, 0.050f, KeyEvent.KEYCODE_I,      ICON_NONE).top(true),
-        new Btn("BOOK", false, 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL,    ICON_NONE).top(true),
+        new Btn("BOOK", false, 0.67f, 0.10f, 0.050f, KeyEvent.KEYCODE_DEL,    ICON_NONE).top(false),
         new Btn("HP",   false, 0.74f, 0.10f, 0.050f, KeyEvent.KEYCODE_H,      ICON_NONE).top(false),
         new Btn("MP",   false, 0.81f, 0.10f, 0.050f, KeyEvent.KEYCODE_G,      ICON_NONE).top(false),
-        new Btn("ESC",  false, 0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE, ICON_NONE).top(true),
+        new Btn("ESC",  false, 0.90f, 0.10f, 0.050f, KeyEvent.KEYCODE_ESCAPE, ICON_NONE).top(false),
         // D-pad kamera (hanya mode kursor/inventory): putar kiri-kanan, lihat atas-bawah
         new Btn("<",    false, 0.035f, 0.55f, 0.055f, KeyEvent.KEYCODE_DPAD_LEFT,  ICON_LEFT).pad(),
         new Btn(">",    false, 0.115f, 0.55f, 0.055f, KeyEvent.KEYCODE_DPAD_RIGHT, ICON_RIGHT).pad(),
@@ -103,6 +103,36 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // Mode GAME/MENU otomatis: Arx memanggil SDL_SetRelativeMouseMode(true) saat mouse-look aktif
+    // (bermain) dan (false) saat kursor dipakai (menu ESC, buku, inventory). SDLActivity di-patch
+    // di workflow supaya setRelativeMouseEnabled() memanggil onRelativeMouse() di bawah.
+    // Jadi setelah Resume / tutup menu, kontrol game kembali sendiri tanpa menekan tombol mode.
+    private static volatile TouchOverlay sInstance;
+    private static volatile int sRelative = -1;     // -1 belum diketahui, 0 kursor, 1 bermain
+
+    public static void onRelativeMouse(final boolean enabled) {
+        sRelative = enabled ? 1 : 0;
+        final TouchOverlay o = sInstance;
+        if (o != null) {
+            o.post(new Runnable() { public void run() { o.applyMode(sRelative == 1); } });
+        }
+    }
+
+    private void applyMode(boolean game) {
+        if (game == gameMode) { return; }
+        gameMode = game;
+        releaseAll();
+        if (!game) { centerCursor(); }
+        invalidate();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        sInstance = this;
+        if (sRelative != -1) { applyMode(sRelative == 1); }
+    }
 
     public TouchOverlay(Context c) {
         super(c);
@@ -482,6 +512,7 @@ public class TouchOverlay extends View implements Choreographer.FrameCallback {
 
     @Override
     protected void onDetachedFromWindow() {
+        if (sInstance == this) { sInstance = null; }
         Choreographer.getInstance().removeFrameCallback(this);
         frameQueued = false;
         releaseAll();
